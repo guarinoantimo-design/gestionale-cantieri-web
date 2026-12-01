@@ -562,14 +562,30 @@ def page_scadenze():
     filtro_stato = st.radio("Filtra per stato:", ["Da Pagare", "Pagato", "Tutti"], horizontal=True)
     df_vis = df_scad[df_scad['stato'] == filtro_stato] if filtro_stato != "Tutti" else df_scad
 
-    if df_vis.empty:
+        if df_vis.empty:
         st.info(f"Nessuna scadenza con stato '{filtro_stato}'.")
     else:
         for index, row in df_vis.iterrows():
             col_dati, col_btn = st.columns([8, 2])
             with col_dati:
-                icona = "🟢" if row['stato'] == 'Pagato' else "🔴"
-                st.markdown(f"{icona} **{row['data_scadenza_it']}** | {row['tipo']} | **{row['beneficiario']}** | € {row['importo']:,.2f} | {row['note'] or ''}")
+                testo = f"**{row['data_scadenza_it']}** | {row['tipo']} | **{row['beneficiario']}** | € {row['importo']:,.2f} | {row['note'] or ''}"
+                
+                if row['stato'] == 'Pagato':
+                    st.info(f"✅ {testo} (Pagato)")
+                else:
+                    giorni = row['days_left']
+                    if giorni > 30:
+                        st.success(f"🟢 {testo} (tra {giorni} gg)")
+                    elif giorni >= 7:
+                        st.warning(f"🟡 {testo} (tra {giorni} gg)")
+                    else:
+                        if giorni < 0:
+                            st.error(f"🔴 {testo} (SCADUTA da {abs(giorni)} gg)")
+                        elif giorni == 0:
+                            st.error(f"🔴 {testo} (SCADE OGGI)")
+                        else:
+                            st.error(f"🔴 {testo} (tra {giorni} gg)")
+                            
             with col_btn:
                 if row['stato'] == 'Da Pagare':
                     if st.button("✅ Segna come Pagato", key=f"pay_{row['id']}"):
