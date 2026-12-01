@@ -772,8 +772,105 @@ def page_avanzamento():
 def page_bilanci():
     torna_alla_home()
     st.title("⚖️ Bilanci per Cantiere")
-    st.write("Riepilogo costi e incassi per cantiere.")
-    # (Inserisci qui il codice completo della funzione Bilanci che avevi)
+    with st.expander("🔍 Filtri", expanded=True):
+        col1, col2, col3 = st.columns([1, 1, 1])
+        data_inizio = col1.date_input("Dal", value=datetime.date.today().replace(month=1, day=1), format="DD/MM/YYYY", key="bil_data_inizio")
+        data_fine = col2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="bil_data_fine")
+        includi_esterne = col3.checkbox("Includi operai esterni", value=True, key="bil_includi_esterne")
+    if data_inizio > data_fine: st.error("La data 'Dal' non può essere successiva alla data 'Al'."); return
+    
+    try:
+        ripartizione = calcola_quote_amministrative(str(data_inizio), str(data_fine), includi_esterne)
+        quote_amm, tot_amm, tot_amm_ripartito, tot_ore, ore_per_cantiere = ripartizione['quote'], ripartizione['tot_amm'], ripartizione['tot_amm_ripartito'], ripartizione['tot_ore'], ripartizione['ore_per_cantiere']
+        res_prev = supabase.table("preventivi").select("id, indirizzo, stato").execute()
+        df_cantieri = pd.DataFrame(res_prev.data)
+        res_inc = supabase.table("incassi").select("cantiere_id, imponibile").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+        inc_dict = pd.DataFrame(res_inc.data).groupby('cantiere_id')['imponibile'].sum().to_dict() if res_inc.data else {}
+        res_man = supabase.table("costo_manodopera").select("cantiere_id, totale").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+        man_dict = pd.DataFrame(res_man.data).groupby('cantiere_id')['totale'].sum().to_dict() if res_man.data else {}
+        res_mat = supabase.table("costo_materiali").select("cantiere_id, imponibile").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+        mat_dict = pd.DataFrame(res_mat.data).groupby('cantiere_id')['imponibile'].sum().to_dict() if res_mat.data else {}
+        
+        righe = []
+        for _, cant in df_cantieri.iterrows():
+            cid = int(cant['id']); inc = float(inc_dict.get(cid, 0)); pers = float(man_dict.get(cid, 0)); mat = float(mat_dict.get(cid, 0)); quota = float(quote_amm.get(cid, 0)); ore = float(ore_per_cantiere.get(cid, 0))
+            if inc == 0 and pers == 0 and mat == 0 and quota == 0 and ore == 0: continue
+            costi_totali = pers + mat + quota; bilancio = inc - costi_totali
+            righe.append({'Cantiere': cant['indirizzo'], 'Stato': cant['stato'], 'Ore': ore, 'Incassi': inc, 'Costi Personale': pers, 'Costi Materiali': mat, 'Quota Amm.': quota, 'Costi Totali': costi_totali, 'Bilancio': bilancio, 'Margine %': (bilancio / inc * 100) if inc > 0 else 0})
+        
+        if not righe: st.info("Nessun cantiere con movimenti."); return
+        df_bilancio = pd.DataFrame(righe).sort_values('Bilancio', ascending=False)
+        
+        tot_inc, tot_pers, tot_mat, tot_quota, tot_costi, tot_bilancio = df_bilancio['Incassi'].sum(), df_bilancio['Costi Personale'].sum(), df_bilancio['Costi Materiali'].sum(), df_bilancio['Quota Amm.'].sum(), df_bilancio['Costi Totali'].sum(), df_bilancio['Bilancio'].sum()
+        tot_ore_tab = df_bilancio['Ore'].sum()
+        
+        st.markdown("### 📊 Sintesi del Periodo")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Incassi", f"€ {tot_inc:,.2f}"); k2.metric("Costi Totali", f"€ {tot_costi:,.2f}", delta_color="inverse"); k3.metric("Bilancio", f"€ {tot_bilancio:,.2f}", delta_color="normal" if tot_bilancio >= 0 else "inverse"); k4.metric("Ore Totali", f"{tot_ore_tab:,.1f} h")
+        st.divider()
+        
+        df_visual = df_bilancio.copy()
+        for col in ['Ore']: df_visual[col] = df_visual[col].apply(lambda x: f"{x:,.1f}")
+        for col in ['Incassi', 'Costi Personale', 'Costi Materiali', 'Quota Amm.', 'Costi Totali', 'Bilancio']: df_visual[col] = df_visual[col].apply(lambda x: f"€ {x:,.2f}")
+        df_visual['Margine %'] = df_visual['Margine %'].apply(lambda x: f"{x:.1f}%")
+        
+        riga_tot = pd.DataFrame([{'Cantiere': 'TOTALE', 'Stato': '', 'Ore': f"{tot_ore_tab:,.1f}", 'Incassi': f"€ {tot_inc:,.2f}", 'Costi Personale': f"€ {tot_pers:,.2f}", 'Costi Materiali': f"€ {tot_mat:,.2f}", 'Quota Amm.': f"€ {tot_quota:,.2f}", 'Costi Totali': f"€ {tot_costi:,.2f}", 'Bilancio': f"€ {tot_bilancio:,.2f}", 'Margine %': f"{(tot_bilancio / tot_inc * 100) if tot_inc > 0 else 0:.1f}%"}])
+        st.dataframe(pd.concat([df_visual, riga_tot], ignore_index=True), use_container_width=True)
+        
+        st.info(f"💡 **Ripartizione costi amministrativi:** € {tot_amm:,.2f} totali, di cui € {tot_amm_ripartito:,.2f} ripartiti in base a {tot_ore:,.1f} ore.")
+        st.divider()
+        
+        st.subheader("📈 Bilancio per Cantiere (grafico)")
+        fig, ax = plt.subplots(figsize=(10, max(3, len(df_bilancio) * 0.5)))
+        bars = ax.barh(df_bilancio['Cantiere'], df_bilancio['Bilancio'], color=['#27AE60' if b >= 0 else '#E74C3C' for b in df_bilancio['Bilancio']])
+        ax.axvline(0, color='black', linewidth=0.8); ax.grid(True, axis='x', linestyle='--', alpha=0.5)
+        for bar, val in zip(bars, df_bilancio['Bilancio']):
+            ax.text(val + (5 if val >= 0 else -5), bar.get_y() + bar.get_height()/2, f"€ {val:,.0f}", va='center', ha='left' if val >= 0 else 'right', fontsize=8)
+        max_v, min_v = max(df_bilancio['Bilancio']), min(df_bilancio['Bilancio']); margine = (max_v - min_v) * 0.15 if (max_v - min_v) > 0 else 100
+        ax.set_xlim(min_v - margine, max_v + margine); plt.tight_layout(); st.pyplot(fig)
+        st.divider()
+        
+        st.subheader("📄 Esporta Bilancio in PDF")
+        if st.button("📄 Genera PDF Bilancio", type="primary", key="btn_export_bilanci_pdf"):
+            try:
+                img_buffer = io.BytesIO()
+                fig.savefig(img_buffer, format='png', bbox_inches='tight', dpi=150)
+                img_buffer.seek(0)
+
+                filename = f"Bilancio_Cantieri_{datetime.date.today()}.pdf"
+                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                elements = []
+                styles = getSampleStyleSheet()
+                style_cell = ParagraphStyle('cell_bil', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                style_num = ParagraphStyle('num_bil', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                
+                elements.append(Paragraph(f"Bilancio Cantieri dal {formatta_data_italiana(data_inizio)} al {formatta_data_italiana(data_fine)}", styles['Title']))
+                elements.append(Spacer(1, 12))
+                
+                data_rows = [["Cantiere", "Stato", "Ore", "Incassi (€)", "Pers. (€)", "Mat. (€)", "Quota Amm. (€)", "Costi Tot. (€)", "Bilancio (€)", "Marg. %"]]
+                for _, r in df_bilancio.iterrows():
+                    data_rows.append([Paragraph(r['Cantiere'], style_cell), r['Stato'], f"{r['Ore']:,.1f}", Paragraph(f"{r['Incassi']:,.2f}", style_num), Paragraph(f"{r['Costi Personale']:,.2f}", style_num), Paragraph(f"{r['Costi Materiali']:,.2f}", style_num), Paragraph(f"{r['Quota Amm.']:,.2f}", style_num), Paragraph(f"{r['Costi Totali']:,.2f}", style_num), Paragraph(f"{r['Bilancio']:,.2f}", style_num), f"{r['Margine %']:.1f}%"])
+                
+                data_rows.append([Paragraph("<b>TOTALE</b>", style_cell), "", f"{tot_ore_tab:,.1f}", Paragraph(f"<b>{tot_inc:,.2f}</b>", style_num), Paragraph(f"<b>{tot_pers:,.2f}</b>", style_num), Paragraph(f"<b>{tot_mat:,.2f}</b>", style_num), Paragraph(f"<b>{tot_quota:,.2f}</b>", style_num), Paragraph(f"<b>{tot_costi:,.2f}</b>", style_num), Paragraph(f"<b>{tot_bilancio:,.2f}</b>", style_num), f"{(tot_bilancio / tot_inc * 100) if tot_inc > 0 else 0:.1f}%"])
+                
+                t = Table(data_rows, colWidths=[140, 45, 40, 65, 65, 65, 65, 65, 65, 45], repeatRows=1)
+                style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 8), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))]
+                for i, (_, r) in enumerate(df_bilancio.iterrows(), start=1):
+                    style_cmds.append(('BACKGROUND', (8, i), (8, i), colors.HexColor("#D5F4E6") if r['Bilancio'] >= 0 else colors.HexColor("#FADBD8")))
+                t.setStyle(TableStyle(style_cmds)); elements.append(t)
+                elements.append(Spacer(1, 20))
+                
+                img = Image(img_buffer, width=700, height=280)
+                elements.append(img)
+                
+                elements.append(Spacer(1, 12))
+                elements.append(Paragraph(f"<b>Nota:</b> € {tot_amm_ripartito:,.2f} di costi amministrativi ripartiti su {tot_ore:,.1f} ore.", styles['Normal']))
+                
+                doc.build(elements)
+                st.success(f"PDF generato: {filename}")
+                with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf")
+            except Exception as e: st.error(f"Errore PDF: {e}")
+    except Exception as e: st.error(f"Errore nel calcolo bilanci: {e}")
 
 def page_riepilogo():
     torna_alla_home()
