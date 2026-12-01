@@ -691,16 +691,19 @@ def page_costi():
             st.subheader("✏️ Modifica Costo Personale")
             real_id = int(st.session_state.costo_da_modificare.split("-")[1])
             res = supabase.table("costo_manodopera").select("*").eq("id", real_id).execute()
-            row = res.data[0] if res.data else None
             
-            if row:
+            if res.data:
+                row = res.data[0]
                 with st.form("form_mod_man"):
                     col1, col2 = st.columns(2)
-                    col1.text_input("Data (non modificabile)", value=formatta_data_italiana(row['data']), disabled=True)
-                    col2.text_input("Cantiere (non modificabile)", value=df_cantieri[df_cantieri['id']==row['cantiere_id']]['indirizzo'].values[0] if row['cantiere_id'] in df_cantieri['id'].tolist() else "N/D", disabled=True)
+                    m_data = col1.date_input("Data", value=pd.to_datetime(row['data']).date(), format="DD/MM/YYYY")
+                    
+                    idx_cant = df_cantieri['id'].tolist().index(row['cantiere_id']) if row['cantiere_id'] in df_cantieri['id'].tolist() else 0
+                    m_cantiere = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), index=idx_cant, format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0])
                     
                     col3, col4 = st.columns(2)
-                    col3.text_input("Operaio (non modificabile)", value=row['operaio'], disabled=True)
+                    idx_op = df_operai['nome'].tolist().index(row['operaio']) if row['operaio'] in df_operai['nome'].tolist() else 0
+                    m_operaio = col3.selectbox("Operaio", df_operai['nome'].tolist(), index=idx_op)
                     m_costo = col4.number_input("Costo Orario (€)", min_value=0.0, step=1.0, value=float(row['costo_orario']))
                     
                     m_ore = st.number_input("Ore", min_value=0.0, step=0.5, value=float(row['ore']))
@@ -709,7 +712,13 @@ def page_costi():
                     col_btn1, col_btn2 = st.columns(2)
                     if col_btn1.form_submit_button("Salva Modifiche", type="primary"):
                         supabase.table("costo_manodopera").update({
-                            "ore": float(m_ore), "costo_orario": float(m_costo), "descrizione": m_desc, "totale": float(m_ore)*float(m_costo)
+                            "data": m_data.strftime('%Y-%m-%d'), 
+                            "cantiere_id": m_cantiere, 
+                            "operaio": m_operaio, 
+                            "ore": float(m_ore), 
+                            "costo_orario": float(m_costo), 
+                            "descrizione": m_desc, 
+                            "totale": float(m_ore)*float(m_costo)
                         }).eq("id", real_id).execute()
                         st.session_state.modifica_costo_attiva = False
                         st.session_state.costo_da_modificare = None
@@ -723,7 +732,6 @@ def page_costi():
             col1, col2 = st.columns(2)
             data_m = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_manodopera")
             cantiere_m = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_manodopera")
-            
             if not df_operai.empty:
                 col3, col4 = st.columns(2)
                 operaio_sel = col3.selectbox("Operaio", df_operai['nome'].tolist(), key="op_manodopera")
@@ -746,16 +754,19 @@ def page_costi():
             st.subheader("✏️ Modifica Costo Materiale")
             real_id = int(st.session_state.costo_da_modificare.split("-")[1])
             res = supabase.table("costo_materiali").select("*").eq("id", real_id).execute()
-            row = res.data[0] if res.data else None
             
-            if row:
+            if res.data:
+                row = res.data[0]
                 with st.form("form_mod_mat"):
                     col1, col2 = st.columns(2)
-                    col1.text_input("Data (non modificabile)", value=formatta_data_italiana(row['data']), disabled=True)
-                    col2.text_input("Cantiere (non modificabile)", value=df_cantieri[df_cantieri['id']==row['cantiere_id']]['indirizzo'].values[0] if row['cantiere_id'] in df_cantieri['id'].tolist() else "N/D", disabled=True)
+                    m_data = col1.date_input("Data", value=pd.to_datetime(row['data']).date(), format="DD/MM/YYYY")
+                    
+                    idx_cant = df_cantieri['id'].tolist().index(row['cantiere_id']) if row['cantiere_id'] in df_cantieri['id'].tolist() else 0
+                    m_cantiere = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), index=idx_cant, format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0])
                     
                     col3, col4 = st.columns(2)
-                    col3.text_input("Fornitore (non modificabile)", value=row['fornitore'], disabled=True)
+                    idx_forn = df_fornitori['nome'].tolist().index(row['fornitore']) if row['fornitore'] in df_fornitori['nome'].tolist() else 0
+                    m_fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), index=idx_forn)
                     m_doc = col4.text_input("N. Documento", value=row['documento'])
                     
                     col5, col6 = st.columns(2)
@@ -766,7 +777,13 @@ def page_costi():
                     if col_btn1.form_submit_button("Salva Modifiche", type="primary"):
                         tot = m_imp + (m_imp * m_iva / 100)
                         supabase.table("costo_materiali").update({
-                            "documento": m_doc, "imponibile": m_imp, "iva": m_iva, "totale": tot
+                            "data": m_data.strftime('%Y-%m-%d'),
+                            "cantiere_id": m_cantiere,
+                            "fornitore": m_fornitore,
+                            "documento": m_doc, 
+                            "imponibile": m_imp, 
+                            "iva": m_iva, 
+                            "totale": tot
                         }).eq("id", real_id).execute()
                         st.session_state.modifica_costo_attiva = False
                         st.session_state.costo_da_modificare = None
@@ -800,19 +817,28 @@ def page_costi():
             st.subheader("✏️ Modifica Costo Amministrativo")
             real_id = int(st.session_state.costo_da_modificare.split("-")[1])
             res = supabase.table("costo_amministrativo").select("*").eq("id", real_id).execute()
-            row = res.data[0] if res.data else None
             
-            if row:
+            if res.data:
+                row = res.data[0]
+                try: lista_cat = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                except: lista_cat = []
+                
                 with st.form("form_mod_amm"):
                     col1, col2 = st.columns(2)
-                    col1.text_input("Data (non modificabile)", value=formatta_data_italiana(row['data']), disabled=True)
-                    col2.text_input("Categoria (non modificabile)", value=row['descrizione'], disabled=True)
+                    m_data = col1.date_input("Data", value=pd.to_datetime(row['data']).date(), format="DD/MM/YYYY")
+                    
+                    idx_cat = lista_cat.index(row['descrizione']) if row['descrizione'] in lista_cat else 0
+                    m_categoria = col2.selectbox("Categoria", lista_cat, index=idx_cat)
                     
                     m_imp = st.number_input("Importo (€)", min_value=0.0, step=10.0, value=float(row['importo']))
                     
                     col_btn1, col_btn2 = st.columns(2)
                     if col_btn1.form_submit_button("Salva Modifiche", type="primary"):
-                        supabase.table("costo_amministrativo").update({"importo": m_imp}).eq("id", real_id).execute()
+                        supabase.table("costo_amministrativo").update({
+                            "data": m_data.strftime('%Y-%m-%d'),
+                            "descrizione": m_categoria,
+                            "importo": m_imp
+                        }).eq("id", real_id).execute()
                         st.session_state.modifica_costo_attiva = False
                         st.session_state.costo_da_modificare = None
                         st.success("Modifiche salvate!"); st.rerun()
