@@ -1374,7 +1374,12 @@ def page_stampe():
             opzioni_tipologia = ["Tutti", "Solo Operai", "Solo Materiale", "Operai + Materiali", "Operai + Materiali + Tutte le Categorie Amm."] + [f"Solo {cat}" for cat in lista_categorie]
             s_tipo = col_s4.selectbox("Tipologia Costo", opzioni_tipologia, key="st_tipo")
             
-            if st.button("🖨️ Genera PDF Cantiere", type="primary"):
+            # DUE PULSANTI SEPARATI
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf = col_btn1.button("🖨️ Genera PDF Cantiere", type="primary", use_container_width=True)
+            btn_excel = col_btn2.button("📊 Genera Excel Cantiere", type="secondary", use_container_width=True)
+            
+            if btn_pdf or btn_excel:
                 try:
                     report_data = []
                     tot_report = 0.0
@@ -1420,74 +1425,75 @@ def page_stampe():
                     if not report_data: st.warning("Nessun dato trovato.")
                     else:
                         df_rep = pd.DataFrame(report_data).sort_values("Data")
-                        filename = f"Report_Cantiere_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
-                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
                         
-                        def intestazione_pagina(canvas, doc):
-                            canvas.saveState()
-                            canvas.setFont('Helvetica', 8)
-                            canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Cantiere: {s_cantiere[0]} | Tipologia: {s_tipo} | Pagina {doc.page}")
-                            canvas.restoreState()
+                        if btn_pdf:
+                            filename = f"Report_Cantiere_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                            
+                            def intestazione_pagina(canvas, doc):
+                                canvas.saveState()
+                                canvas.setFont('Helvetica', 8)
+                                canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Cantiere: {s_cantiere[0]} | Tipologia: {s_tipo} | Pagina {doc.page}")
+                                canvas.restoreState()
 
-                        data_rows = [["Tipo", "Data", "Cantiere", "Descrizione", "Importo (€)"]]
-                        for _, r in df_rep.iterrows():
-                            data_rows.append([Paragraph(str(r['Tipo']), style_cell), formatta_data_italiana(r['Data']), Paragraph(str(r['Cantiere']), style_cell), Paragraph(str(r['Descrizione']), style_cell), Paragraph(f"{r['Importo']:,.2f}", style_num)])
-                        data_rows.append(["", "", "", "TOTALE GENERALE", f"{tot_report:,.2f}"])
-                        
-                        t = Table(data_rows, colWidths=[90, 60, 140, 230, 80], repeatRows=1)
-                        t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
-                        elements.append(t)
-                        
-                        elements.append(PageBreak())
-                        elements.append(Paragraph("<b>Riepilogo Costi per Categoria</b>", styles['Heading2']))
-                        elements.append(Spacer(1, 12))
-                        
-                        def somma_se_contiene(df, parole):
-                            mask = df['Tipo'].apply(lambda x: any(p in x.lower().replace('.', '') for p in parole))
-                            return df[mask]['Importo'].sum()
+                            data_rows = [["Tipo", "Data", "Cantiere", "Descrizione", "Importo (€)"]]
+                            for _, r in df_rep.iterrows():
+                                data_rows.append([Paragraph(str(r['Tipo']), style_cell), formatta_data_italiana(r['Data']), Paragraph(str(r['Cantiere']), style_cell), Paragraph(str(r['Descrizione']), style_cell), Paragraph(f"{r['Importo']:,.2f}", style_num)])
+                            data_rows.append(["", "", "", "TOTALE GENERALE", f"{tot_report:,.2f}"])
+                            
+                            t = Table(data_rows, colWidths=[90, 60, 140, 230, 80], repeatRows=1)
+                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
+                            elements.append(t)
+                            elements.append(PageBreak())
+                            elements.append(Paragraph("<b>Riepilogo Costi per Categoria</b>", styles['Heading2']))
+                            elements.append(Spacer(1, 12))
+                            
+                            def somma_se_contiene(df, parole):
+                                mask = df['Tipo'].apply(lambda x: any(p in x.lower().replace('.', '') for p in parole))
+                                return df[mask]['Importo'].sum()
 
-                        tot_operai = df_rep[df_rep['Tipo'] == 'Operai']['Importo'].sum()
-                        tot_materiali = df_rep[df_rep['Tipo'] == 'Materiale']['Importo'].sum()
-                        tot_inps = somma_se_contiene(df_rep, ['inps'])
-                        tot_inail = somma_se_contiene(df_rep, ['inail'])
-                        tot_cassa = somma_se_contiene(df_rep, ['cassa'])
-                        tot_tutti_amm = df_rep[~df_rep['Tipo'].isin(['Operai', 'Materiale'])]['Importo'].sum()
-                        tot_altri_amm = tot_tutti_amm - (tot_inps + tot_inail + tot_cassa)
+                            tot_operai = df_rep[df_rep['Tipo'] == 'Operai']['Importo'].sum()
+                            tot_materiali = df_rep[df_rep['Tipo'] == 'Materiale']['Importo'].sum()
+                            tot_inps = somma_se_contiene(df_rep, ['inps'])
+                            tot_inail = somma_se_contiene(df_rep, ['inail'])
+                            tot_cassa = somma_se_contiene(df_rep, ['cassa'])
+                            tot_tutti_amm = df_rep[~df_rep['Tipo'].isin(['Operai', 'Materiale'])]['Importo'].sum()
+                            tot_altri_amm = tot_tutti_amm - (tot_inps + tot_inail + tot_cassa)
 
-                        matrix_data = [["", Paragraph("<b>Costi Manodopera<br/>Diretti</b>", style_cell), Paragraph("<b>Costi Manodopera<br/>Indiretti</b>", style_cell), Paragraph("<b>Materiali</b>", style_cell), Paragraph("<b>Altri Amministrativi</b>", style_cell)]]
-                        matrix_data.append(["Operai", f"€ {tot_operai:,.2f}", "", "", ""])
-                        matrix_data.append(["INPS", "", f"€ {tot_inps:,.2f}", "", ""])
-                        matrix_data.append(["INAIL", "", f"€ {tot_inail:,.2f}", "", ""])
-                        matrix_data.append(["Cassa Edile", "", f"€ {tot_cassa:,.2f}", "", ""])
-                        matrix_data.append(["Materiali", "", "", f"€ {tot_materiali:,.2f}", ""])
-                        
-                        categorie_rimanenti = [c for c in lista_categorie if not any(p in c.lower().replace('.', '') for p in ['inps', 'inail', 'cassa'])]
-                        for cat in categorie_rimanenti:
-                            val_cat = somma_se_contiene(df_rep, [cat.lower().replace('.', '')])
-                            if val_cat > 0: matrix_data.append([cat, "", "", "", f"€ {val_cat:,.2f}"])
-                        
-                        matrix_data.append(["Totali", f"€ {tot_operai:,.2f}", f"€ {tot_inps + tot_inail + tot_cassa:,.2f}", f"€ {tot_materiali:,.2f}", f"€ {tot_altri_amm:,.2f}"])
-                        matrix_data.append(["Totale Generale", f"€ {tot_report:,.2f}", "", "", ""])
+                            matrix_data = [["", Paragraph("<b>Costi Manodopera<br/>Diretti</b>", style_cell), Paragraph("<b>Costi Manodopera<br/>Indiretti</b>", style_cell), Paragraph("<b>Materiali</b>", style_cell), Paragraph("<b>Altri Amministrativi</b>", style_cell)]]
+                            matrix_data.append(["Operai", f"€ {tot_operai:,.2f}", "", "", ""])
+                            matrix_data.append(["INPS", "", f"€ {tot_inps:,.2f}", "", ""])
+                            matrix_data.append(["INAIL", "", f"€ {tot_inail:,.2f}", "", ""])
+                            matrix_data.append(["Cassa Edile", "", f"€ {tot_cassa:,.2f}", "", ""])
+                            matrix_data.append(["Materiali", "", "", f"€ {tot_materiali:,.2f}", ""])
+                            
+                            categorie_rimanenti = [c for c in lista_categorie if not any(p in c.lower().replace('.', '') for p in ['inps', 'inail', 'cassa'])]
+                            for cat in categorie_rimanenti:
+                                val_cat = somma_se_contiene(df_rep, [cat.lower().replace('.', '')])
+                                if val_cat > 0: matrix_data.append([cat, "", "", "", f"€ {val_cat:,.2f}"])
+                            
+                            matrix_data.append(["Totali", f"€ {tot_operai:,.2f}", f"€ {tot_inps + tot_inail + tot_cassa:,.2f}", f"€ {tot_materiali:,.2f}", f"€ {tot_altri_amm:,.2f}"])
+                            matrix_data.append(["Totale Generale", f"€ {tot_report:,.2f}", "", "", ""])
 
-                        t_matrix = Table(matrix_data, colWidths=[120, 130, 130, 90, 110])
-                        style_matrix = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#BDC3C7")), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('ALIGN', (0, 1), (0, -1), 'LEFT'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTNAME', (0, -2), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -2), (-1, -2), colors.HexColor("#ECF0F1")), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 1, colors.black), ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6)]
-                        for i in range(1, len(matrix_data)): style_matrix.append(('BACKGROUND', (0, i), (0, i), colors.HexColor("#E8F4F8")))
-                        t_matrix.setStyle(TableStyle(style_matrix))
-                        elements.append(t_matrix)
+                            t_matrix = Table(matrix_data, colWidths=[120, 130, 130, 90, 110])
+                            style_matrix = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#BDC3C7")), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('ALIGN', (0, 1), (0, -1), 'LEFT'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTNAME', (0, -2), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -2), (-1, -2), colors.HexColor("#ECF0F1")), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 1, colors.black), ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6)]
+                            for i in range(1, len(matrix_data)): style_matrix.append(('BACKGROUND', (0, i), (0, i), colors.HexColor("#E8F4F8")))
+                            t_matrix.setStyle(TableStyle(style_matrix))
+                            elements.append(t_matrix)
+                            
+                            doc.build(elements, onFirstPage=intestazione_pagina, onLaterPages=intestazione_pagina)
+                            st.success(f"PDF generato con successo!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Cantiere", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_cantiere")
                         
-                        doc.build(elements, onFirstPage=intestazione_pagina, onLaterPages=intestazione_pagina)
-                        st.success(f"PDF generato con successo!")
-                        
-                        col_dl1, col_dl2 = st.columns(2)
-                        with col_dl1:
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_cantiere")
-                        with col_dl2:
+                        if btn_excel:
                             scarica_excel(df_rep, f"Report_Cantiere_{datetime.date.today()}.xlsx", "xl_cantiere", "Costi")
+                            st.success(f"Excel generato con successo!")
+
                 except Exception as e: st.error(f"Errore: {e}")
 
     # --- TAB 2: COSTI PER OPERAIO ---
@@ -1505,7 +1511,11 @@ def page_stampe():
             
             o_filtro_operaio = st.selectbox("Seleziona Operaio", opzioni_operai, key="o_filtro_operaio")
             
-            if st.button("👷 Genera PDF per Operaio", type="primary"):
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
+            btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
+            
+            if btn_pdf_op or btn_excel_op:
                 try:
                     query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
                     if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
@@ -1543,80 +1553,80 @@ def page_stampe():
 
                         df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
                         
-                        filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                        
-                        def intestazione_pagina_operaio(canvas, doc):
-                            canvas.saveState()
-                            canvas.setFont('Helvetica', 8)
-                            canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Riepilogo Costi e Pagamenti Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
-                            canvas.restoreState()
+                        if btn_pdf_op:
+                            filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
+                            
+                            def intestazione_pagina_operaio(canvas, doc):
+                                canvas.saveState()
+                                canvas.setFont('Helvetica', 8)
+                                canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Riepilogo Costi e Pagamenti Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
+                                canvas.restoreState()
 
-                        elements.append(Paragraph(f"Riepilogo Costi e Pagamenti per Operaio", styles['Title']))
-                        elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
-                        elements.append(Spacer(1, 12))
-                        
-                        data_rows = [["Operaio", "Cantiere", "Ore", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
-                        grand_total_ore, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0
-                        operaio_corrente, subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0
-                        
-                        for _, r in df_raggruppato.iterrows():
-                            cid = r['cantiere_id']
-                            pagato = pag_dict.get((r['operaio'], cid), 0.0)
-                            saldo = float(r['Costo_Totale']) - pagato
+                            elements.append(Paragraph(f"Riepilogo Costi e Pagamenti per Operaio", styles['Title']))
+                            elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
+                            elements.append(Spacer(1, 12))
+                            
+                            data_rows = [["Operaio", "Cantiere", "Ore", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
+                            grand_total_ore, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0
+                            operaio_corrente, subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0
+                            
+                            for _, r in df_raggruppato.iterrows():
+                                cid = r['cantiere_id']
+                                pagato = pag_dict.get((r['operaio'], cid), 0.0)
+                                saldo = float(r['Costo_Totale']) - pagato
 
-                            if operaio_corrente is not None and r['operaio'] != operaio_corrente:
+                                if operaio_corrente is not None and r['operaio'] != operaio_corrente:
+                                    data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
+                                    data_rows.append(["", "", "", "", "", ""])
+                                    subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0
+                                
+                                if r['operaio'] != operaio_corrente: operaio_corrente = r['operaio']
+                                
+                                subtotale_ore += float(r['Ore_Totali']); subtotale_costo += float(r['Costo_Totale'])
+                                subtotale_pagato += pagato; subtotale_saldo += saldo
+                                grand_total_ore += float(r['Ore_Totali']); grand_total_costo += float(r['Costo_Totale'])
+                                grand_total_pagato += pagato; grand_total_saldo += saldo
+                                
+                                data_rows.append([Paragraph(str(r['operaio']), style_cell), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(f"{r['Ore_Totali']:,.1f}", style_num), Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), Paragraph(f"{pagato:,.2f}", style_num), Paragraph(f"{saldo:,.2f}", style_num)])
+                            
+                            if operaio_corrente is not None:
                                 data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
                                 data_rows.append(["", "", "", "", "", ""])
-                                subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0
                             
-                            if r['operaio'] != operaio_corrente: operaio_corrente = r['operaio']
+                            if o_filtro_operaio == "Tutti gli operai":
+                                data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
                             
-                            subtotale_ore += float(r['Ore_Totali']); subtotale_costo += float(r['Costo_Totale'])
-                            subtotale_pagato += pagato; subtotale_saldo += saldo
-                            grand_total_ore += float(r['Ore_Totali']); grand_total_costo += float(r['Costo_Totale'])
-                            grand_total_pagato += pagato; grand_total_saldo += saldo
-                            
-                            data_rows.append([Paragraph(str(r['operaio']), style_cell), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(f"{r['Ore_Totali']:,.1f}", style_num), Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), Paragraph(f"{pagato:,.2f}", style_num), Paragraph(f"{saldo:,.2f}", style_num)])
-                        
-                        if operaio_corrente is not None:
-                            data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                            data_rows.append(["", "", "", "", "", ""])
-                        
-                        if o_filtro_operaio == "Tutti gli operai":
-                            data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
-                        
-                        t = Table(data_rows, colWidths=[200, 170, 50, 80, 80, 80], repeatRows=1)
-                        style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 9), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]
-                        for i, row in enumerate(data_rows):
-                            if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE ASSOLUTO":
-                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
-                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-                            elif row[0] == "TOTALE GENERALE ASSOLUTO":
-                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
-                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
+                            t = Table(data_rows, colWidths=[200, 170, 50, 80, 80, 80], repeatRows=1)
+                            style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 9), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]
+                            for i, row in enumerate(data_rows):
+                                if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE ASSOLUTO":
+                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
+                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
+                                elif row[0] == "TOTALE GENERALE ASSOLUTO":
+                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
+                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
 
-                        t.setStyle(TableStyle(style_cmds))
-                        elements.append(t)
+                            t.setStyle(TableStyle(style_cmds))
+                            elements.append(t)
+                            
+                            doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
+                            st.success(f"PDF generato con successo!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
                         
-                        doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
-                        st.success(f"PDF generato con successo!")
-                        
-                        df_excel_op = df_raggruppato.copy()
-                        df_excel_op['Pagato'] = df_excel_op.apply(lambda r: pag_dict.get((r['operaio'], r['cantiere_id']), 0.0), axis=1)
-                        df_excel_op['Saldo'] = df_excel_op['Costo_Totale'] - df_excel_op['Pagato']
-                        df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
-                        
-                        col_dl1, col_dl2 = st.columns(2)
-                        with col_dl1:
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
-                        with col_dl2:
+                        if btn_excel_op:
+                            df_excel_op = df_raggruppato.copy()
+                            df_excel_op['Pagato'] = df_excel_op.apply(lambda r: pag_dict.get((r['operaio'], r['cantiere_id']), 0.0), axis=1)
+                            df_excel_op['Saldo'] = df_excel_op['Costo_Totale'] - df_excel_op['Pagato']
+                            df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
+                            
                             scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
+                            st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
     # --- TAB 3: PAGAMENTI ---
@@ -1645,7 +1655,11 @@ def page_stampe():
                 except: lista_cat = ["Tutte le categorie"]
                 filtro_specifico = col_p4.selectbox("Seleziona Categoria", lista_cat, key="p_st_sel_cat")
 
-            if st.button("💸 Genera PDF Pagamenti", type="primary"):
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf_pag = col_btn1.button("💸 Genera PDF Pagamenti", type="primary", use_container_width=True)
+            btn_excel_pag = col_btn2.button("📊 Genera Excel Pagamenti", type="secondary", use_container_width=True)
+
+            if btn_pdf_pag or btn_excel_pag:
                 try:
                     tipo_db = "Tutti"
                     if p_tipo == "Operai": tipo_db = "Operaio"
@@ -1664,42 +1678,43 @@ def page_stampe():
                     if df_pag.empty: st.warning("Nessun pagamento trovato.")
                     else:
                         df_pag = df_pag.sort_values("data")
-                        filename = f"Report_Pagamenti_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
                         
-                        def intestazione_pagina_pagamenti(canvas, doc):
-                            canvas.saveState()
-                            canvas.setFont('Helvetica', 8)
-                            canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Report Pagamenti dal {formatta_data_italiana(p_data_ini)} al {formatta_data_italiana(p_data_fin)} | Filtro: {p_tipo} - {filtro_specifico} | Pagina {doc.page}")
-                            canvas.restoreState()
+                        if btn_pdf_pag:
+                            filename = f"Report_Pagamenti_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                            
+                            def intestazione_pagina_pagamenti(canvas, doc):
+                                canvas.saveState()
+                                canvas.setFont('Helvetica', 8)
+                                canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Report Pagamenti dal {formatta_data_italiana(p_data_ini)} al {formatta_data_italiana(p_data_fin)} | Filtro: {p_tipo} - {filtro_specifico} | Pagina {doc.page}")
+                                canvas.restoreState()
 
-                        elements.append(Paragraph(f"Report Pagamenti: {p_tipo} - {filtro_specifico}", styles['Title']))
-                        elements.append(Spacer(1, 12))
+                            elements.append(Paragraph(f"Report Pagamenti: {p_tipo} - {filtro_specifico}", styles['Title']))
+                            elements.append(Spacer(1, 12))
+                            
+                            data_rows = [["Data", "Tipo", "Destinatario", "Descrizione", "Importo (€)"]]
+                            for _, r in df_pag.iterrows():
+                                data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['tipo']), style_cell), Paragraph(str(r['riferimento']), style_cell), Paragraph(str(r['descrizione'] or ""), style_cell), f"{r['importo']:,.2f}"])
+                            data_rows.append(["", "", "", "TOTALE GENERALE", f"{df_pag['importo'].sum():,.2f}"])
+                            
+                            t = Table(data_rows, colWidths=[70, 80, 150, 250, 80], repeatRows=1)
+                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            elements.append(t)
+                            doc.build(elements, onFirstPage=intestazione_pagina_pagamenti, onLaterPages=intestazione_pagina_pagamenti)
+                            st.success(f"PDF generato!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Pagamenti", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_pagamenti")
                         
-                        data_rows = [["Data", "Tipo", "Destinatario", "Descrizione", "Importo (€)"]]
-                        for _, r in df_pag.iterrows():
-                            data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['tipo']), style_cell), Paragraph(str(r['riferimento']), style_cell), Paragraph(str(r['descrizione'] or ""), style_cell), f"{r['importo']:,.2f}"])
-                        data_rows.append(["", "", "", "TOTALE GENERALE", f"{df_pag['importo'].sum():,.2f}"])
-                        
-                        t = Table(data_rows, colWidths=[70, 80, 150, 250, 80], repeatRows=1)
-                        t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
-                        elements.append(t)
-                        doc.build(elements, onFirstPage=intestazione_pagina_pagamenti, onLaterPages=intestazione_pagina_pagamenti)
-                        st.success(f"PDF generato!")
-                        
-                        df_excel_pag = df_pag.copy()
-                        df_excel_pag['data'] = pd.to_datetime(df_excel_pag['data']).dt.strftime('%d/%m/%Y')
-                        df_excel_pag = df_excel_pag[['data', 'tipo', 'riferimento', 'descrizione', 'importo']].rename(columns={'data':'Data', 'tipo':'Tipo', 'riferimento':'Destinatario', 'descrizione':'Descrizione', 'importo':'Importo (€)'})
-                        
-                        col_dl1, col_dl2 = st.columns(2)
-                        with col_dl1:
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_pagamenti")
-                        with col_dl2:
+                        if btn_excel_pag:
+                            df_excel_pag = df_pag.copy()
+                            df_excel_pag['data'] = pd.to_datetime(df_excel_pag['data']).dt.strftime('%d/%m/%Y')
+                            df_excel_pag = df_excel_pag[['data', 'tipo', 'riferimento', 'descrizione', 'importo']].rename(columns={'data':'Data', 'tipo':'Tipo', 'riferimento':'Destinatario', 'descrizione':'Descrizione', 'importo':'Importo (€)'})
+                            
                             scarica_excel(df_excel_pag, f"Report_Pagamenti_{datetime.date.today()}.xlsx", "xl_pagamenti", "Pagamenti")
+                            st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
     # --- TAB 4: LIQUIDITÀ CANTIERE ---
@@ -1711,7 +1726,11 @@ def page_stampe():
             l_data_fin = col_l2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="l_data_fin")
             l_cantiere_nome = st.selectbox("Seleziona Cantiere", opzioni_cantieri[1:], format_func=lambda x: x[0], key="l_cantiere_sel") 
             
-            if st.button("⚖️ Genera PDF Liquidità", type="primary"):
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf_liq = col_btn1.button("⚖️ Genera PDF Liquidità", type="primary", use_container_width=True)
+            btn_excel_liq = col_btn2.button("📊 Genera Excel Liquidità", type="secondary", use_container_width=True)
+
+            if btn_pdf_liq or btn_excel_liq:
                 if l_cantiere_nome is None: st.warning("Seleziona un cantiere.")
                 else:
                     cid = l_cantiere_nome[1]
@@ -1731,53 +1750,52 @@ def page_stampe():
                     tot_pag = df_pag['importo'].sum() if not df_pag.empty else 0.0
                     saldo = tot_costi - tot_pag
                     
-                    filename = f"Liquidita_Cantiere_{datetime.date.today()}.pdf"
-                    doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                    elements = []
-                    styles = getSampleStyleSheet()
-                    def intestazione_pagina_liq(canvas, doc):
-                        canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                        canvas.drawString(30, 20, f"Liquidità Cantiere: {l_cantiere_nome[0]} | Dal {formatta_data_italiana(l_data_ini)} al {formatta_data_italiana(l_data_fin)} | Pagina {doc.page}")
-                        canvas.restoreState()
+                    if btn_pdf_liq:
+                        filename = f"Liquidita_Cantiere_{datetime.date.today()}.pdf"
+                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                        elements = []
+                        styles = getSampleStyleSheet()
+                        def intestazione_pagina_liq(canvas, doc):
+                            canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                            canvas.drawString(30, 20, f"Liquidità Cantiere: {l_cantiere_nome[0]} | Dal {formatta_data_italiana(l_data_ini)} al {formatta_data_italiana(l_data_fin)} | Pagina {doc.page}")
+                            canvas.restoreState()
 
-                    elements.append(Paragraph(f"Riepilogo Liquidità Cantiere: {l_cantiere_nome[0]}", styles['Title']))
-                    elements.append(Spacer(1, 12))
-                    elements.append(Paragraph("<b>1. Costi Accertati nel Periodo</b>", styles['Heading3']))
-                    costi_rows = [["Costo Manodopera", f"€ {tot_man:,.2f}"], ["Costo Materiali", f"€ {tot_mat:,.2f}"], ["Quota Costi Amministrativi", f"€ {quota_amm:,.2f}"], ["TOTALE COSTI", f"€ {tot_costi:,.2f}"]]
-                    t_costi = Table(costi_rows, colWidths=[220, 100])
-                    t_costi.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'LEFT'), ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
-                    elements.append(t_costi)
-                    elements.append(Spacer(1, 20))
+                        elements.append(Paragraph(f"Riepilogo Liquidità Cantiere: {l_cantiere_nome[0]}", styles['Title']))
+                        elements.append(Spacer(1, 12))
+                        elements.append(Paragraph("<b>1. Costi Accertati nel Periodo</b>", styles['Heading3']))
+                        costi_rows = [["Costo Manodopera", f"€ {tot_man:,.2f}"], ["Costo Materiali", f"€ {tot_mat:,.2f}"], ["Quota Costi Amministrativi", f"€ {quota_amm:,.2f}"], ["TOTALE COSTI", f"€ {tot_costi:,.2f}"]]
+                        t_costi = Table(costi_rows, colWidths=[220, 100])
+                        t_costi.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'LEFT'), ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
+                        elements.append(t_costi)
+                        elements.append(Spacer(1, 20))
+                        
+                        elements.append(Paragraph("<b>2. Pagamenti Effettuati nel Periodo (su questo cantiere)</b>", styles['Heading3']))
+                        pag_rows = [["Pagamenti a Operai", f"€ {tot_pag_man:,.2f}"], ["Pagamenti a Fornitori", f"€ {tot_pag_mat:,.2f}"], ["Pagamenti Amministrativi", f"€ {tot_pag_amm:,.2f}"], ["TOTALE PAGATO", f"€ {tot_pag:,.2f}"]]
+                        t_pag = Table(pag_rows, colWidths=[220, 100])
+                        t_pag.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'LEFT'), ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
+                        elements.append(t_pag)
+                        elements.append(Spacer(1, 20))
+                        
+                        elements.append(Paragraph("<b>3. Situazione Finale</b>", styles['Heading3']))
+                        saldo_color = colors.HexColor("#FADBD8") if saldo > 0 else colors.HexColor("#D5F4E6")
+                        style_saldo_num = ParagraphStyle('saldo_num', parent=styles['Normal'], fontSize=12, leading=14, fontName='Helvetica-Bold', alignment=2)
+                        style_saldo_txt = ParagraphStyle('saldo_txt', parent=styles['Normal'], fontSize=12, leading=14, fontName='Helvetica-Bold', alignment=0)
+                        saldo_rows = [[Paragraph("SALDO DA PAGARE (Costi - Pagamenti)", style_saldo_txt), Paragraph(f"€ {saldo:,.2f}", style_saldo_num)]]
+                        t_saldo = Table(saldo_rows, colWidths=[200, 120])
+                        t_saldo.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('BACKGROUND', (0, 0), (-1, -1), saldo_color), ('GRID', (0, 0), (-1, -1), 1, colors.black), ('TOPPADDING', (0, 0), (-1, -1), 10), ('BOTTOMPADDING', (0, 0), (-1, -1), 10)]))
+                        elements.append(t_saldo)
+                        
+                        doc.build(elements, onFirstPage=intestazione_pagina_liq, onLaterPages=intestazione_pagina_liq)
+                        st.success(f"PDF generato con successo!")
+                        with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Liquidità", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_liq")
                     
-                    elements.append(Paragraph("<b>2. Pagamenti Effettuati nel Periodo (su questo cantiere)</b>", styles['Heading3']))
-                    pag_rows = [["Pagamenti a Operai", f"€ {tot_pag_man:,.2f}"], ["Pagamenti a Fornitori", f"€ {tot_pag_mat:,.2f}"], ["Pagamenti Amministrativi", f"€ {tot_pag_amm:,.2f}"], ["TOTALE PAGATO", f"€ {tot_pag:,.2f}"]]
-                    t_pag = Table(pag_rows, colWidths=[220, 100])
-                    t_pag.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'LEFT'), ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]))
-                    elements.append(t_pag)
-                    elements.append(Spacer(1, 20))
-                    
-                    elements.append(Paragraph("<b>3. Situazione Finale</b>", styles['Heading3']))
-                    saldo_color = colors.HexColor("#FADBD8") if saldo > 0 else colors.HexColor("#D5F4E6")
-                    style_saldo_num = ParagraphStyle('saldo_num', parent=styles['Normal'], fontSize=12, leading=14, fontName='Helvetica-Bold', alignment=2)
-                    style_saldo_txt = ParagraphStyle('saldo_txt', parent=styles['Normal'], fontSize=12, leading=14, fontName='Helvetica-Bold', alignment=0)
-                    saldo_rows = [[Paragraph("SALDO DA PAGARE (Costi - Pagamenti)", style_saldo_txt), Paragraph(f"€ {saldo:,.2f}", style_saldo_num)]]
-                    t_saldo = Table(saldo_rows, colWidths=[200, 120])
-                    t_saldo.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('BACKGROUND', (0, 0), (-1, -1), saldo_color), ('GRID', (0, 0), (-1, -1), 1, colors.black), ('TOPPADDING', (0, 0), (-1, -1), 10), ('BOTTOMPADDING', (0, 0), (-1, -1), 10)]))
-                    elements.append(t_saldo)
-                    
-                    doc.build(elements, onFirstPage=intestazione_pagina_liq, onLaterPages=intestazione_pagina_liq)
-                    st.success(f"PDF generato con successo!")
-                    
-                    riepilogo_xl = pd.DataFrame({
-                        "Voce": ["Costo Manodopera", "Costo Materiali", "Quota Amm.", "TOTALE COSTI", "Pagamenti Operai", "Pagamenti Fornitori", "Pagamenti Amm.", "TOTALE PAGATO", "SALDO DA PAGARE"],
-                        "Importo": [tot_man, tot_mat, quota_amm, tot_costi, tot_pag_man, tot_pag_mat, tot_pag_amm, tot_pag, saldo]
-                    })
-                    
-                    col_dl1, col_dl2 = st.columns(2)
-                    with col_dl1:
-                        with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_liq")
-                    with col_dl2:
+                    if btn_excel_liq:
+                        riepilogo_xl = pd.DataFrame({
+                            "Voce": ["Costo Manodopera", "Costo Materiali", "Quota Amm.", "TOTALE COSTI", "Pagamenti Operai", "Pagamenti Fornitori", "Pagamenti Amm.", "TOTALE PAGATO", "SALDO DA PAGARE"],
+                            "Importo": [tot_man, tot_mat, quota_amm, tot_costi, tot_pag_man, tot_pag_mat, tot_pag_amm, tot_pag, saldo]
+                        })
                         scarica_excel(riepilogo_xl, f"Liquidita_Cantiere_{datetime.date.today()}.xlsx", "xl_liq", "Liquidità")
+                        st.success(f"Excel generato con successo!")
 
     # --- TAB 5: INCASSI ---
     with tab5:
@@ -1789,7 +1807,11 @@ def page_stampe():
             
             i_cantiere_nome = st.selectbox("Seleziona Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="i_cantiere_sel")
             
-            if st.button("💰 Genera PDF Incassi", type="primary"):
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
+            btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
+
+            if btn_pdf_inc or btn_excel_inc:
                 try:
                     query = supabase.table("incassi").select("*").gte("data", str(i_data_ini)).lte("data", str(i_data_fin))
                     if i_cantiere_nome[1] != 0:
@@ -1804,44 +1826,44 @@ def page_stampe():
                         df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
                         df_inc = df_inc.sort_values(by="data")
                         
-                        filename = f"Report_Incassi_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                        
-                        def intestazione_pagina_incassi(canvas, doc):
-                            canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Report Incassi dal {formatta_data_italiana(i_data_ini)} al {formatta_data_italiana(i_data_fin)} | Filtro: {i_cantiere_nome[0]} | Pagina {doc.page}")
-                            canvas.restoreState()
-
-                        elements.append(Paragraph(f"Report Incassi: {i_cantiere_nome[0]}", styles['Title']))
-                        elements.append(Spacer(1, 12))
-                        
-                        data_rows = [["Data", "Cantiere", "N. Fattura", "Imponibile (€)", "IVA (%)", "Totale (€)"]]
-                        tot_imp, tot_iva, tot_tot = 0.0, 0.0, 0.0
-                        for _, r in df_inc.iterrows():
-                            data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(str(r['fattura']), style_cell), Paragraph(f"{r['imponibile']:,.2f}", style_num), Paragraph(f"{r['iva']:,.1f}", style_num), Paragraph(f"{r['totale']:,.2f}", style_num)])
-                            tot_imp += float(r['imponibile']); tot_iva += float(r['iva']); tot_tot += float(r['totale'])
+                        if btn_pdf_inc:
+                            filename = f"Report_Incassi_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
                             
-                        data_rows.append(["", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", f"€ {tot_iva:,.1f}", f"€ {tot_tot:,.2f}"])
+                            def intestazione_pagina_incassi(canvas, doc):
+                                canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Report Incassi dal {formatta_data_italiana(i_data_ini)} al {formatta_data_italiana(i_data_fin)} | Filtro: {i_cantiere_nome[0]} | Pagina {doc.page}")
+                                canvas.restoreState()
+
+                            elements.append(Paragraph(f"Report Incassi: {i_cantiere_nome[0]}", styles['Title']))
+                            elements.append(Spacer(1, 12))
+                            
+                            data_rows = [["Data", "Cantiere", "N. Fattura", "Imponibile (€)", "IVA (%)", "Totale (€)"]]
+                            tot_imp, tot_iva, tot_tot = 0.0, 0.0, 0.0
+                            for _, r in df_inc.iterrows():
+                                data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(str(r['fattura']), style_cell), Paragraph(f"{r['imponibile']:,.2f}", style_num), Paragraph(f"{r['iva']:,.1f}", style_num), Paragraph(f"{r['totale']:,.2f}", style_num)])
+                                tot_imp += float(r['imponibile']); tot_iva += float(r['iva']); tot_tot += float(r['totale'])
+                                
+                            data_rows.append(["", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", f"€ {tot_iva:,.1f}", f"€ {tot_tot:,.2f}"])
+                            
+                            t = Table(data_rows, colWidths=[70, 150, 100, 90, 70, 90], repeatRows=1)
+                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            elements.append(t)
+                            doc.build(elements, onFirstPage=intestazione_pagina_incassi, onLaterPages=intestazione_pagina_incassi)
+                            st.success(f"PDF generato con successo!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Incassi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_incassi")
                         
-                        t = Table(data_rows, colWidths=[70, 150, 100, 90, 70, 90], repeatRows=1)
-                        t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
-                        elements.append(t)
-                        doc.build(elements, onFirstPage=intestazione_pagina_incassi, onLaterPages=intestazione_pagina_incassi)
-                        st.success(f"PDF generato con successo!")
-                        
-                        df_excel_inc = df_inc.copy()
-                        df_excel_inc['data'] = pd.to_datetime(df_excel_inc['data']).dt.strftime('%d/%m/%Y')
-                        df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].rename(columns={'data':'Data', 'CantiereNome':'Cantiere', 'fattura':'N. Fattura', 'imponibile':'Imponibile (€)', 'iva':'IVA (%)', 'totale':'Totale (€)'})
-                        
-                        col_dl1, col_dl2 = st.columns(2)
-                        with col_dl1:
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_incassi")
-                        with col_dl2:
+                        if btn_excel_inc:
+                            df_excel_inc = df_inc.copy()
+                            df_excel_inc['data'] = pd.to_datetime(df_excel_inc['data']).dt.strftime('%d/%m/%Y')
+                            df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].rename(columns={'data':'Data', 'CantiereNome':'Cantiere', 'fattura':'N. Fattura', 'imponibile':'Imponibile (€)', 'iva':'IVA (%)', 'totale':'Totale (€)'})
+                            
                             scarica_excel(df_excel_inc, f"Report_Incassi_{datetime.date.today()}.xlsx", "xl_incassi", "Incassi")
+                            st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
     # --- TAB 6: SCADENZE ---
@@ -1856,7 +1878,11 @@ def page_stampe():
             sc_stato = col_sc3.selectbox("Stato Scadenza", ["Tutti", "Da Pagare", "Pagato"], key="sc_stato_sel")
             sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti", "Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"], key="sc_tipo_sel")
             
-            if st.button("📅 Genera PDF Scadenze", type="primary"):
+            col_btn1, col_btn2 = st.columns(2)
+            btn_pdf_scad = col_btn1.button("📅 Genera PDF Scadenze", type="primary", use_container_width=True)
+            btn_excel_scad = col_btn2.button("📊 Genera Excel Scadenze", type="secondary", use_container_width=True)
+
+            if btn_pdf_scad or btn_excel_scad:
                 try:
                     query = supabase.table("scadenze").select("*").gte("data_scadenza", str(sc_data_ini)).lte("data_scadenza", str(sc_data_fin))
                     if sc_stato != "Tutti": query = query.eq("stato", sc_stato)
@@ -1870,45 +1896,45 @@ def page_stampe():
                     else:
                         df_scad = df_scad.sort_values(by="data_scadenza")
                         
-                        filename = f"Report_Scadenze_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                        
-                        def intestazione_pagina_scadenze(canvas, doc):
-                            canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Report Scadenze dal {formatta_data_italiana(sc_data_ini)} al {formatta_data_italiana(sc_data_fin)} | Stato: {sc_stato} | Tipo: {sc_tipo} | Pagina {doc.page}")
-                            canvas.restoreState()
-
-                        elements.append(Paragraph(f"Report Scadenze", styles['Title']))
-                        elements.append(Paragraph(f"Filtro Stato: {sc_stato} | Filtro Tipo: {sc_tipo}", styles['Normal']))
-                        elements.append(Spacer(1, 12))
-                        
-                        data_rows = [["Data Scadenza", "Tipo", "Beneficiario", "Categoria", "Importo (€)", "Stato", "Note"]]
-                        tot_imp = 0.0
-                        for _, r in df_scad.iterrows():
-                            data_rows.append([formatta_data_italiana(r['data_scadenza']), r['tipo'], Paragraph(str(r['beneficiario']), style_cell), r['categoria_beneficiario'], Paragraph(f"{r['importo']:,.2f}", style_num), r['stato'], Paragraph(str(r['note'] or ""), style_cell)])
-                            tot_imp += float(r['importo'])
+                        if btn_pdf_scad:
+                            filename = f"Report_Scadenze_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
                             
-                        data_rows.append(["", "", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", "", ""])
+                            def intestazione_pagina_scadenze(canvas, doc):
+                                canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Report Scadenze dal {formatta_data_italiana(sc_data_ini)} al {formatta_data_italiana(sc_data_fin)} | Stato: {sc_stato} | Tipo: {sc_tipo} | Pagina {doc.page}")
+                                canvas.restoreState()
+
+                            elements.append(Paragraph(f"Report Scadenze", styles['Title']))
+                            elements.append(Paragraph(f"Filtro Stato: {sc_stato} | Filtro Tipo: {sc_tipo}", styles['Normal']))
+                            elements.append(Spacer(1, 12))
+                            
+                            data_rows = [["Data Scadenza", "Tipo", "Beneficiario", "Categoria", "Importo (€)", "Stato", "Note"]]
+                            tot_imp = 0.0
+                            for _, r in df_scad.iterrows():
+                                data_rows.append([formatta_data_italiana(r['data_scadenza']), r['tipo'], Paragraph(str(r['beneficiario']), style_cell), r['categoria_beneficiario'], Paragraph(f"{r['importo']:,.2f}", style_num), r['stato'], Paragraph(str(r['note'] or ""), style_cell)])
+                                tot_imp += float(r['importo'])
+                                
+                            data_rows.append(["", "", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", "", ""])
+                            
+                            t = Table(data_rows, colWidths=[70, 60, 120, 80, 80, 60, 150], repeatRows=1)
+                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            elements.append(t)
+                            doc.build(elements, onFirstPage=intestazione_pagina_scadenze, onLaterPages=intestazione_pagina_scadenze)
+                            st.success(f"PDF generato con successo!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Scadenze", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_scadenze")
                         
-                        t = Table(data_rows, colWidths=[70, 60, 120, 80, 80, 60, 150], repeatRows=1)
-                        t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
-                        elements.append(t)
-                        doc.build(elements, onFirstPage=intestazione_pagina_scadenze, onLaterPages=intestazione_pagina_scadenze)
-                        st.success(f"PDF generato con successo!")
-                        
-                        df_excel_scad = df_scad.copy()
-                        df_excel_scad['data_scadenza'] = pd.to_datetime(df_excel_scad['data_scadenza']).dt.strftime('%d/%m/%Y')
-                        df_excel_scad = df_excel_scad[['data_scadenza', 'tipo', 'beneficiario', 'categoria_beneficiario', 'importo', 'stato', 'note']].rename(columns={'data_scadenza':'Data Scadenza', 'tipo':'Tipo', 'beneficiario':'Beneficiario', 'categoria_beneficiario':'Categoria', 'importo':'Importo (€)', 'stato':'Stato', 'note':'Note'})
-                        
-                        col_dl1, col_dl2 = st.columns(2)
-                        with col_dl1:
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica PDF", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_scadenze")
-                        with col_dl2:
+                        if btn_excel_scad:
+                            df_excel_scad = df_scad.copy()
+                            df_excel_scad['data_scadenza'] = pd.to_datetime(df_excel_scad['data_scadenza']).dt.strftime('%d/%m/%Y')
+                            df_excel_scad = df_excel_scad[['data_scadenza', 'tipo', 'beneficiario', 'categoria_beneficiario', 'importo', 'stato', 'note']].rename(columns={'data_scadenza':'Data Scadenza', 'tipo':'Tipo', 'beneficiario':'Beneficiario', 'categoria_beneficiario':'Categoria', 'importo':'Importo (€)', 'stato':'Stato', 'note':'Note'})
+                            
                             scarica_excel(df_excel_scad, f"Report_Scadenze_{datetime.date.today()}.xlsx", "xl_scadenze", "Scadenze")
+                            st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
 # --- NAVIGAZIONE ---
