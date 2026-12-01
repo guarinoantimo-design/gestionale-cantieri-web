@@ -2,3 +2,4 @@ st-supabase-connection
 pandas
 reportlab
 matplotlib
+openpyxl
