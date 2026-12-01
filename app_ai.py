@@ -562,7 +562,7 @@ def page_scadenze():
     filtro_stato = st.radio("Filtra per stato:", ["Da Pagare", "Pagato", "Tutti"], horizontal=True)
     df_vis = df_scad[df_scad['stato'] == filtro_stato] if filtro_stato != "Tutti" else df_scad
 
-        if df_vis.empty:
+    if df_vis.empty:
         st.info(f"Nessuna scadenza con stato '{filtro_stato}'.")
     else:
         for index, row in df_vis.iterrows():
