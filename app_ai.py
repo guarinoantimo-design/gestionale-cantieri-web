@@ -542,10 +542,12 @@ def page_scadenze():
         st.info("Nessuna scadenza registrata.")
         return
 
-    df_scad['data_scadenza_it'] = pd.to_datetime(df_scad['data_scadenza']).dt.strftime('%d/%m/%Y')
-    df_scad['data_emissione_it'] = pd.to_datetime(df_scad['data_emissione']).dt.strftime('%d/%m/%Y')
+    df_scad['data_scadenza_dt'] = pd.to_datetime(df_scad['data_scadenza'], errors='coerce')
+    df_scad['data_emissione_dt'] = pd.to_datetime(df_scad['data_emissione'], errors='coerce')
+    df_scad['data_scadenza_it'] = df_scad['data_scadenza_dt'].dt.strftime('%d/%m/%Y')
+    df_scad['data_emissione_it'] = df_scad['data_emissione_dt'].dt.strftime('%d/%m/%Y')
     oggi = datetime.date.today()
-    df_scad['days_left'] = (pd.to_datetime(df_scad['data_scadenza']).dt.date - oggi).dt.days
+    df_scad['days_left'] = (df_scad['data_scadenza_dt'].dt.date - oggi).apply(lambda x: x.days)
 
     df_imminenti = df_scad[(df_scad['stato'] == 'Da Pagare') & (df_scad['days_left'] <= 15)].copy()
     if not df_imminenti.empty:
