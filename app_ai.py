@@ -33,6 +33,17 @@ def formatta_data_italiana(data_str):
         return data_obj.strftime("%d/%m/%Y")
     except:
         return str(data_str)
+        
+def scarica_excel(df, filename, key, sheet_name="Dati"):
+    buffer = io.BytesIO()
+    df.to_excel(buffer, index=False, sheet_name=sheet_name, engine='openpyxl')
+    st.download_button(
+        label="📊 Scarica Excel",
+        data=buffer.getvalue(),
+        file_name=filename,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key
+    )        
 
 # --- FUNZIONE PULSANTE TORNA ALLA HOME ---
 def torna_alla_home():
