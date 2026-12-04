@@ -176,20 +176,18 @@ def page_home():
     with col_btn3:
         if st.button("💰 Incassi", use_container_width=True, key="home_btn_incassi"): st.session_state.current_page = "Incassi"; st.rerun()
 
-    col_btn4, col_btn5, col_btn6 = st.columns(3)
+        col_btn4, col_btn5, col_btn6 = st.columns(3)
     with col_btn4:
-        if st.button("💸 Pagamenti", use_container_width=True, key="home_btn_pagamenti"): st.session_state.current_page = "Pagamenti"; st.rerun()
+        if st.button("💸 Pagamenti e Riepilogo", use_container_width=True, key="home_btn_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
     with col_btn5:
         if st.button("📅 Scadenze", use_container_width=True, key="home_btn_scadenze"): st.session_state.current_page = "Scadenze"; st.rerun()
     with col_btn6:
         if st.button("📈 Avanzamento Cantieri", use_container_width=True, key="home_btn_avanzamento"): st.session_state.current_page = "Avanzamento"; st.rerun()
 
-    col_btn7, col_btn8, col_btn9 = st.columns(3)
+    col_btn7, col_btn8 = st.columns(2)
     with col_btn7:
-        if st.button("📊 Riepilogo", use_container_width=True, key="home_btn_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
-    with col_btn8:
         if st.button("⚖️ Bilanci", use_container_width=True, key="home_btn_bilanci"): st.session_state.current_page = "Bilanci"; st.rerun()
-    with col_btn9:
+    with col_btn8:
         if st.button("🖨️ Stampe", use_container_width=True, key="home_btn_stampe"): st.session_state.current_page = "Stampe"; st.rerun()
 
 def page_anagrafiche():
@@ -2025,10 +2023,9 @@ else:
         if st.button("👥 Anagrafiche", use_container_width=True, key="sidebar_anagrafiche"): st.session_state.current_page = "Anagrafiche"; st.rerun()
         if st.button("📉 Costi", use_container_width=True, key="sidebar_costi"): st.session_state.current_page = "Costi"; st.rerun()
         if st.button("💰 Incassi", use_container_width=True, key="sidebar_incassi"): st.session_state.current_page = "Incassi"; st.rerun()
-        if st.button("💸 Pagamenti", use_container_width=True, key="sidebar_pagamenti"): st.session_state.current_page = "Pagamenti"; st.rerun()
         if st.button("📅 Scadenze", use_container_width=True, key="sidebar_scadenze"): st.session_state.current_page = "Scadenze"; st.rerun()
         if st.button("📈 Avanzamento", use_container_width=True, key="sidebar_avanzamento"): st.session_state.current_page = "Avanzamento"; st.rerun()
-        if st.button("📊 Riepilogo", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
+        if st.button("💸 Pagamenti e Riepilogo", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
         if st.button("⚖️ Bilanci", use_container_width=True, key="sidebar_bilanci"): st.session_state.current_page = "Bilanci"; st.rerun()
         if st.button("🖨️ Stampe", use_container_width=True, key="sidebar_stampe"): st.session_state.current_page = "Stampe"; st.rerun()
         if st.session_state.is_admin:
