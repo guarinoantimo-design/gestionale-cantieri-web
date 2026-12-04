@@ -1971,7 +1971,7 @@ def page_riepilogo():
                     supabase.table("pagamenti").insert(dati_pag).execute()
                     st.success("Pagamento registrato!"); st.rerun()
 
-    # --- 2. GESTIONE E CANCELLAZIONE PAGAMENTI GENERALI (NUOVO BLOCCO) ---
+    # --- 2. GESTIONE E CANCELLAZIONE PAGAMENTI GENERALI ---
     with st.expander("🔍 Visualizza ed Elimina Pagamenti Generali (Acconti / Slegati da Fatture)"):
         st.write("Qui puoi vedere e cancellare i pagamenti che non sono collegati a una specifica fattura.")
         try:
@@ -2070,19 +2070,49 @@ def page_riepilogo():
         df_report['Data_Obj'] = pd.to_datetime(df_report['Data'])
         df_report = df_report.sort_values(by='Data_Obj', ascending=False)
         
+        # Calcolo i saldi per verificare quali fatture sono aperte
+        df_report['Pagato'] = df_report['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
+        df_report['Saldo'] = df_report['Importo'] - df_report['Pagato']
+        
         totale_importo = df_report['Importo'].sum()
-        totale_pagato = sum(pagato_dict.values())
+        totale_pagato = df_report['Pagato'].sum()
         totale_saldo = totale_importo - totale_pagato
 
         st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
+        
+        # --- NUOVO PULSANTE SALDA TUTTO ---
+        with st.expander("⚡ Azione Rapida: Salda tutte le fatture in sospeso per questo periodo"):
+            df_da_saldare = df_report[df_report['Saldo'] > 0.01]
+            if df_da_saldare.empty:
+                st.success("Tutte le fatture di questo periodo sono già state saldate!")
+            else:
+                st.write(f"Ci sono **{len(df_da_saldare)}** fatture in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
+                st.write("Se clicchi il pulsante qui sotto, il sistema registrerà un pagamento specifico (con la data odierna) per ognuna di queste fatture.")
+                
+                if st.button("💶 Salda Tutte le Fatture in Sospeso", type="primary"):
+                    for _, r in df_da_saldare.iterrows():
+                        tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
+                        dati_pag = {
+                            "data": datetime.date.today().strftime('%Y-%m-%d'),
+                            "tipo": tipo_pag,
+                            "riferimento": r['Rif'],
+                            "importo": r['Saldo'],
+                            "descrizione": f"Saldo fattura (Saldo Rapido)",
+                            "costo_rif_id": r['ID_Unico']
+                        }
+                        if pd.notnull(r['cantiere_id']): dati_pag["cantiere_id"] = int(r['cantiere_id'])
+                        supabase.table("pagamenti").insert(dati_pag).execute()
+                    st.success(f"{len(df_da_saldare)} fatture saldate con successo!")
+                    st.rerun()
+
         st.divider()
 
         if 'paga_costo_attivo' not in st.session_state: st.session_state.paga_costo_attivo = None
         
         for index, row in df_report.iterrows():
             id_unico = row['ID_Unico']
-            pagato = float(pagato_dict.get(id_unico, 0.0))
-            saldo = row['Importo'] - pagato
+            pagato = row['Pagato']
+            saldo = row['Saldo']
             
             col_info, col_saldo, col_paga, col_annulla = st.columns([5, 2, 1.5, 1.5])
             
