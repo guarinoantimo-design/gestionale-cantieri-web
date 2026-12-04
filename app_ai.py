@@ -1479,7 +1479,6 @@ def page_stampe():
 
                 except Exception as e: st.error(f"Errore: {e}")
 
-    # --- TAB 2: COSTI PER OPERAIO ---
         # --- TAB 2: COSTI PER OPERAIO ---
     with tab2:
         st.subheader("Genera Report Costi per Operaio")
@@ -1509,7 +1508,7 @@ def page_stampe():
                     res_man = query_man.execute()
                     df_man = pd.DataFrame(res_man.data)
 
-                    # 2. Prendi TUTTI i pagamenti specifici (senza filtro data, così vediamo anche quelli fatti oggi)
+                    # 2. Prendi TUTTI i pagamenti specifici
                     query_pag_spec = supabase.table("pagamenti").select("*").not_.is_("costo_rif_id", "null")
                     if o_filtro_operaio != "Tutti gli operai": query_pag_spec = query_pag_spec.eq("riferimento", o_filtro_operaio)
                     res_pag_spec = query_pag_spec.execute()
@@ -1524,20 +1523,27 @@ def page_stampe():
                     if df_man.empty and df_pag_gen.empty:
                         st.warning("Nessun costo o pagamento trovato.")
                     else:
+                        # Lista degli ID di costo inclusi in questo periodo
+                        costi_ids = []
                         if not df_man.empty:
+                            for r in res_man.data:
+                                costi_ids.append(f"M-{r['id']}")
+                                
                             df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
                             df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
                             df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(Ore_Totali=('ore', 'sum'), Costo_Totale=('totale', 'sum')).reset_index()
                         else:
                             df_raggruppato = pd.DataFrame(columns=['operaio', 'cantiere_id', 'CantiereNome', 'Ore_Totali', 'Costo_Totale'])
 
-                        # Mappiamo i pagamenti specifici per cantiere
+                        # Mappiamo i pagamenti specifici per cantiere, MA SOLO SE il costo è incluso nel periodo
                         pag_dict = {}
                         if not df_pag_spec.empty:
-                            df_pag_spec['cantiere_id'] = df_pag_spec['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
                             for _, r in df_pag_spec.iterrows():
-                                key = (r['riferimento'], r['cantiere_id'])
-                                pag_dict[key] = pag_dict.get(key, 0.0) + float(r['importo'])
+                                rif_id = r['costo_rif_id']
+                                if rif_id in costi_ids: # <--- FIX: Prende solo i pagamenti di fatture del periodo
+                                    cid = int(r['cantiere_id']) if pd.notnull(r['cantiere_id']) else 0
+                                    key = (r['riferimento'], cid)
+                                    pag_dict[key] = pag_dict.get(key, 0.0) + float(r['importo'])
 
                         # Aggiungiamo la riga "Generale" se ci sono pagamenti generali
                         pag_gen_dict = {}
@@ -1578,7 +1584,6 @@ def page_stampe():
                                 op = r['operaio']
                                 cid = r['cantiere_id']
                                 
-                                # Se è la riga "Generale" (cantiere_id 0 e nome "Generale"), usiamo i pagamenti generali
                                 if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0:
                                     pagato = pag_gen_dict.get(op, 0.0)
                                 else:
