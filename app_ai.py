@@ -1928,6 +1928,7 @@ def page_riepilogo():
     torna_alla_home()
     st.title("💸 Pagamenti e Riepilogo")
     
+    # --- 1. INSERIMENTO PAGAMENTI GENERALI ---
     with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
         st.write("Usa questo modulo per acconti o pagamenti che non puoi associare a una fattura specifica.")
         try:
@@ -1970,8 +1971,33 @@ def page_riepilogo():
                     supabase.table("pagamenti").insert(dati_pag).execute()
                     st.success("Pagamento registrato!"); st.rerun()
 
+    # --- 2. GESTIONE E CANCELLAZIONE PAGAMENTI GENERALI (NUOVO BLOCCO) ---
+    with st.expander("🔍 Visualizza ed Elimina Pagamenti Generali (Acconti / Slegati da Fatture)"):
+        st.write("Qui puoi vedere e cancellare i pagamenti che non sono collegati a una specifica fattura.")
+        try:
+            res_pag_gen = supabase.table("pagamenti").select("*").is_("costo_rif_id", "null").execute()
+            df_pag_gen = pd.DataFrame(res_pag_gen.data)
+            
+            if df_pag_gen.empty:
+                st.info("Nessun pagamento generale registrato.")
+            else:
+                df_pag_gen['data_it'] = pd.to_datetime(df_pag_gen['data']).dt.strftime('%d/%m/%Y')
+                st.dataframe(df_pag_gen[['id', 'data_it', 'tipo', 'riferimento', 'importo', 'descrizione']].rename(columns={
+                    'data_it': 'Data', 'tipo': 'Tipo', 'riferimento': 'Beneficiario', 'importo': 'Importo (€)', 'descrizione': 'Descrizione'
+                }), use_container_width=True)
+                
+                col_del1, col_del2 = st.columns(2)
+                id_da_eliminare = col_del1.selectbox("Seleziona ID Pagamento da eliminare", df_pag_gen['id'].tolist(), key="del_pag_gen")
+                if col_del2.button("🗑️ Elimina Pagamento Selezionato", type="primary", use_container_width=True):
+                    supabase.table("pagamenti").delete().eq("id", id_da_eliminare).execute()
+                    st.success("Pagamento eliminato con successo!")
+                    st.rerun()
+        except Exception as e:
+            st.error(f"Errore nel recupero dei pagamenti: {e}")
+
     st.divider()
 
+    # --- 3. REPORT COSTI E PAGAMENTI SPECIFICI ---
     st.subheader("📋 Report Costi e Pagamenti Specifici")
     st.write("Qui vedi solo i pagamenti legati alle singole fatture. Il saldo è calcolato esclusivamente sui pagamenti associati.")
 
@@ -2086,17 +2112,13 @@ def page_riepilogo():
                     
                     col_btn1, col_btn2 = st.columns(2)
                     if col_btn1.form_submit_button("Conferma Pagamento", type="primary"):
-                        # FIX: Assegniamo il tipo corretto in base al costo
-                        if row['Tipo'] == 'Personale':
-                            tipo_pag = 'Operaio'
-                        elif row['Tipo'] == 'Materiale':
-                            tipo_pag = 'Fornitore'
-                        else:
-                            tipo_pag = 'Amministrativo'
+                        if row['Tipo'] == 'Personale': tipo_pag = 'Operaio'
+                        elif row['Tipo'] == 'Materiale': tipo_pag = 'Fornitore'
+                        else: tipo_pag = 'Amministrativo'
                             
                         dati_pag = {
                             "data": p_data.strftime('%Y-%m-%d'),
-                            "tipo": tipo_pag, # Usa il tipo corretto
+                            "tipo": tipo_pag,
                             "riferimento": row['Rif'],
                             "importo": p_importo,
                             "descrizione": p_desc or f"Saldo fattura {row['Tipo']}",
@@ -2112,7 +2134,7 @@ def page_riepilogo():
                         st.rerun()
             st.divider()
 
-    # --- GRAFICO ---
+    # --- 4. GRAFICO ---
     st.subheader("📈 Andamento Economico")
     try:
         res_inc = supabase.table("incassi").select("data, imponibile").execute()
