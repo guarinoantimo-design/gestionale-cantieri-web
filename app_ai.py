@@ -1917,6 +1917,8 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
+
+
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
