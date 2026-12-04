@@ -1479,10 +1479,10 @@ def page_stampe():
 
                 except Exception as e: st.error(f"Errore: {e}")
 
-        # --- TAB 2: COSTI PER OPERAIO ---
+    # --- TAB 2: COSTI PER OPERAIO ---
     with tab2:
         st.subheader("Genera Report Costi per Operaio")
-        st.write("Questo report mostra il dettaglio delle ore, dei costi e dei pagamenti specifici per ogni singolo operaio.")
+        st.write("Questo report mostra il dettaglio delle ore, dei costi e di TUTTI i pagamenti (specifici e generali) per ogni singolo operaio.")
         
         with st.container():
             col_o1, col_o2 = st.columns(2)
@@ -1508,14 +1508,14 @@ def page_stampe():
                     res_man = query_man.execute()
                     df_man = pd.DataFrame(res_man.data)
 
-                    # Prendi SOLO i pagamenti specifici (quelli legati a un costo)
-                    query_pag = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").gte("data", str(o_data_ini)).lte("data", str(o_data_fin)).not_.is_("costo_rif_id", "null")
+                    # Prendi TUTTI i pagamenti (sia specifici che generali, senza filtrare per costo_rif_id)
+                    query_pag = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
                     if o_filtro_operaio != "Tutti gli operai": query_pag = query_pag.eq("riferimento", o_filtro_operaio)
                     res_pag = query_pag.execute()
                     df_pag = pd.DataFrame(res_pag.data)
 
                     if df_man.empty and df_pag.empty:
-                        st.warning("Nessun costo o pagamento specifico trovato.")
+                        st.warning("Nessun costo o pagamento trovato.")
                     else:
                         if not df_man.empty:
                             df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
@@ -1524,13 +1524,20 @@ def page_stampe():
                         else:
                             df_raggruppato = pd.DataFrame(columns=['operaio', 'cantiere_id', 'CantiereNome', 'Ore_Totali', 'Costo_Totale'])
 
-                        # Mappiamo i pagamenti specifici per (operaio, cantiere)
+                        # Mappiamo TUTTI i pagamenti
                         pag_dict = {}
                         if not df_pag.empty:
                             df_pag['cantiere_id'] = df_pag['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
                             for _, r in df_pag.iterrows():
                                 key = (r['riferimento'], r['cantiere_id'])
                                 pag_dict[key] = pag_dict.get(key, 0.0) + float(r['importo'])
+
+                        # Se ci sono pagamenti generali senza un cantiere (o un cantiere non presente nei costi), creiamo la riga "Generale"
+                        existing = set(zip(df_raggruppato['operaio'], df_raggruppato['cantiere_id']))
+                        for (op, cid), pagato in pag_dict.items():
+                            if (op, cid) not in existing:
+                                nome_cant = cant_map.get(cid, "Generale") if cid != 0 else "Generale"
+                                df_raggruppato = pd.concat([df_raggruppato, pd.DataFrame([{'operaio': op, 'cantiere_id': cid, 'CantiereNome': nome_cant, 'Ore_Totali': 0.0, 'Costo_Totale': 0.0}])], ignore_index=True)
 
                         df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
                         
@@ -1546,10 +1553,10 @@ def page_stampe():
                                 canvas.saveState()
                                 canvas.setFont('Helvetica', 8)
                                 canvas.setFillColor(colors.grey)
-                                canvas.drawString(30, 20, f"Riepilogo Costi e Pagamenti Specifici Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
+                                canvas.drawString(30, 20, f"Riepilogo Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
                                 canvas.restoreState()
 
-                            elements.append(Paragraph(f"Riepilogo Costi e Pagamenti Specifici per Operaio", styles['Title']))
+                            elements.append(Paragraph(f"Riepilogo Costi e Pagamenti per Operaio", styles['Title']))
                             elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
                             elements.append(Spacer(1, 12))
                             
