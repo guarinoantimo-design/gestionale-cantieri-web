@@ -1195,10 +1195,56 @@ def page_bilanci():
 
 def page_riepilogo():
     torna_alla_home()
-    st.title("📊 Riepilogo e Grafici")
+    st.title("💸 Pagamenti e Riepilogo")
     
-    st.subheader("📋 Report Costi Dettagliato")
-    st.write("Filtra per periodo, Cantiere, Tipo di Costo e Descrizione. Da qui puoi anche pagare o annullare un costo.")
+    # --- MODULO PER REGISTRARE PAGAMENTI GENERICI ---
+    with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
+        st.write("Usa questo modulo per acconti o pagamenti che non puoi associare a una fattura specifica. Verranno registrati come 'Pagamenti' generici.")
+        try:
+            df_operai = get_operai()
+            df_fornitori = get_fornitori()
+            res_cat = supabase.table("categorie_amministrative").select("nome").execute()
+            lista_categorie = [c['nome'] for c in res_cat.data]
+            df_cantieri = get_cantieri()
+        except: 
+            st.error("Errore anagrafiche"); return
+            
+        opzioni_cantieri = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
+
+        with st.form("form_pag_generico"):
+            col1, col2, col3 = st.columns(3)
+            g_data = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+            g_tipo = col2.selectbox("Categoria", ["Operaio", "Fornitore", "Amministrativo"])
+            
+            if g_tipo == "Operaio": g_lista = df_operai['nome'].tolist()
+            elif g_tipo == "Fornitore": g_lista = df_fornitori['nome'].tolist()
+            else: g_lista = lista_categorie
+            
+            g_rif = col3.selectbox("Beneficiario", g_lista if g_lista else ["Nessuno"])
+            
+            col4, col5 = st.columns(2)
+            g_cantiere = col4.selectbox("Cantiere (opzionale)", opzioni_cantieri, format_func=lambda x: x[0])
+            g_importo = col5.number_input("Importo (€)", min_value=0.01, step=10.0)
+            g_desc = st.text_input("Descrizione / Metodo")
+            
+            if st.form_submit_button("Salva Pagamento Generale"):
+                if g_rif != "Nessuno" and g_importo > 0:
+                    dati_pag = {
+                        "data": g_data.strftime('%Y-%m-%d'), 
+                        "tipo": g_tipo, 
+                        "riferimento": g_rif, 
+                        "importo": g_importo, 
+                        "descrizione": g_desc or "Pagamento Generale"
+                    }
+                    if g_cantiere[1] != 0: dati_pag["cantiere_id"] = g_cantiere[1]
+                    supabase.table("pagamenti").insert(dati_pag).execute()
+                    st.success("Pagamento registrato!"); st.rerun()
+
+    st.divider()
+
+    # --- REPORT COSTI CON SALDI E PULSANTI PAGA/ANNULLA ---
+    st.subheader("📋 Report Costi e Pagamenti Specifici")
+    st.write("Qui vedi solo i pagamenti legati alle singole fatture. Il saldo è calcolato esclusivamente sui pagamenti associati.")
 
     col_d1, col_d2 = st.columns(2)
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
@@ -1231,7 +1277,6 @@ def page_riepilogo():
     except Exception as e:
         st.error(f"Errore caricamento costi: {e}")
 
-    # Gestione Amministrativi
     if filtro_cantiere == "Tutti i cantieri":
         try:
             res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
@@ -1256,104 +1301,53 @@ def page_riepilogo():
         df_report = pd.DataFrame(costi_list)
         cant_map = {r['id']: r['indirizzo'] for r in df_cantieri.to_dict('records')} if not df_cantieri.empty else {}
         
-        # --- PRE-CALCOLO DEI SALDI (Logica FIFO per pagamenti generali) ---
+        # Scarichiamo SOLO i pagamenti specifici (con costo_rif_id)
         try:
-            res_pag = supabase.table("pagamenti").select("*").execute()
-            df_pag = pd.DataFrame(res_pag.data)
+            res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
+            df_pag_rif = pd.DataFrame(res_pag_rif.data)
+            if not df_pag_rif.empty:
+                pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict()
+            else:
+                pagato_dict = {}
         except:
-            df_pag = pd.DataFrame()
-
-        pag_specifici = {}
-        pag_generali = {}
-        
-        if not df_pag.empty:
-            for _, p in df_pag.iterrows():
-                rif_id = p.get('costo_rif_id')
-                if pd.notnull(rif_id) and rif_id != "":
-                    pag_specifici[rif_id] = pag_specifici.get(rif_id, 0.0) + float(p['importo'])
-                else:
-                    # Pagamento generale
-                    key = (p['riferimento'], p['cantiere_id'] if pd.notnull(p['cantiere_id']) else None)
-                    pag_generali[key] = pag_generali.get(key, 0.0) + float(p['importo'])
-
+            pagato_dict = {}
+            
         df_report['CantiereNome'] = df_report['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
         df_report['Data_Obj'] = pd.to_datetime(df_report['Data'])
-        
-        # Calcolo FIFO in ordine cronologico
-        df_report_calc = df_report.sort_values(by='Data_Obj', ascending=True).copy()
-        
-        saldi = {}
-        for _, row in df_report_calc.iterrows():
-            id_u = row['ID_Unico']
-            imp = float(row['Importo'])
-            pag_spec = float(pag_specifici.get(id_u, 0.0))
-            pag_spec = min(pag_spec, imp) # Sicurezza
-            
-            saldi[id_u] = {
-                'importo': imp,
-                'pag_specifico': pag_spec,
-                'pag_generale': 0.0,
-                'saldo_residuo': imp - pag_spec,
-                'pagamenti_generali_usati': []
-            }
-
-        # Distribuzione dei pagamenti generali (FIFO)
-        for _, row in df_report_calc.iterrows():
-            rif = row['Rif']
-            cantiere = row['cantiere_id'] if pd.notnull(row['cantiere_id']) else None
-            key_gen = (rif, cantiere)
-            
-            if key_gen in pag_generali and pag_generali[key_gen] > 0:
-                id_u = row['ID_Unico']
-                saldo_att = saldi[id_u]['saldo_residuo']
-                
-                if saldo_att > 0:
-                    allocato = min(saldo_att, pag_generali[key_gen])
-                    saldi[id_u]['pag_generale'] += allocato
-                    saldi[id_u]['saldo_residuo'] -= allocato
-                    pag_generali[key_gen] -= allocato
-
-        # Riordiniamo per la visualizzazione (discendente)
         df_report = df_report.sort_values(by='Data_Obj', ascending=False)
         
         totale_importo = df_report['Importo'].sum()
-        totale_pagato = sum(s['pag_specifico'] + s['pag_generale'] for s in saldi.values())
+        totale_pagato = sum(pagato_dict.values())
         totale_saldo = totale_importo - totale_pagato
 
         st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
         st.divider()
 
-        # --- CICLO PER MOSTRARE I COSTI CON I PULSANTI ---
         if 'paga_costo_attivo' not in st.session_state: st.session_state.paga_costo_attivo = None
         
         for index, row in df_report.iterrows():
             id_unico = row['ID_Unico']
-            dati_saldo = saldi[id_unico]
-            pagato_tot = dati_saldo['pag_specifico'] + dati_saldo['pag_generale']
-            saldo = dati_saldo['saldo_residuo']
+            pagato = float(pagato_dict.get(id_unico, 0.0))
+            saldo = row['Importo'] - pagato
             
             col_info, col_saldo, col_paga, col_annulla = st.columns([5, 2, 1.5, 1.5])
             
             with col_info:
                 st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Importo: **€ {row['Importo']:,.2f}**")
             with col_saldo:
-                st.markdown(f"Pagato: € {pagato_tot:,.2f} | **Saldo: € {saldo:,.2f}**")
+                st.markdown(f"Pagato: € {pagato:,.2f} | **Saldo: € {saldo:,.2f}**")
             with col_paga:
                 if saldo > 0.01: 
                     if st.button("💶 Paga", key=f"btn_paga_{id_unico}", use_container_width=True):
                         st.session_state.paga_costo_attivo = id_unico
                         st.rerun()
             with col_annulla:
-                if pagato_tot > 0:
+                if pagato > 0:
                     if st.button("❌ Annulla", key=f"btn_ann_{id_unico}", use_container_width=True):
-                        if dati_saldo['pag_specifico'] > 0:
-                            supabase.table("pagamenti").delete().eq("costo_rif_id", id_unico).execute()
-                            st.success("Pagamento specifico annullato! Il saldo è stato ripristinato.")
-                            st.rerun()
-                        else:
-                            st.warning("Il saldo è coperto da un pagamento generale. Vai nella scheda 'Pagamenti' per annullarlo.")
+                        supabase.table("pagamenti").delete().eq("costo_rif_id", id_unico).execute()
+                        st.success("Pagamento specifico annullato! Il saldo è stato ripristinato.")
+                        st.rerun()
 
-            # Modulo di pagamento in linea
             if st.session_state.paga_costo_attivo == id_unico:
                 with st.form(f"form_paga_{id_unico}"):
                     st.write(f"**Pagamento per: {row['Descrizione']}**")
@@ -1372,9 +1366,7 @@ def page_riepilogo():
                             "descrizione": p_desc or f"Saldo fattura {row['Tipo']}",
                             "costo_rif_id": id_unico
                         }
-                        if pd.notnull(row['cantiere_id']):
-                            dati_pag["cantiere_id"] = int(row['cantiere_id'])
-                            
+                        if pd.notnull(row['cantiere_id']): dati_pag["cantiere_id"] = int(row['cantiere_id'])
                         supabase.table("pagamenti").insert(dati_pag).execute()
                         st.session_state.paga_costo_attivo = None
                         st.success("Pagamento registrato con successo!")
@@ -1384,7 +1376,7 @@ def page_riepilogo():
                         st.rerun()
             st.divider()
 
-    # --- SEZIONE GRAFICO ---
+    # --- GRAFICO ---
     st.subheader("📈 Andamento Economico")
     try:
         res_inc = supabase.table("incassi").select("data, imponibile").execute()
@@ -2038,7 +2030,6 @@ else:
     elif st.session_state.current_page == "Anagrafiche": page_anagrafiche()
     elif st.session_state.current_page == "Costi": page_costi()
     elif st.session_state.current_page == "Incassi": page_incassi()
-    elif st.session_state.current_page == "Pagamenti": page_pagamenti()
     elif st.session_state.current_page == "Scadenze": page_scadenze()
     elif st.session_state.current_page == "Avanzamento": page_avanzamento()
     elif st.session_state.current_page == "Riepilogo": page_riepilogo()
