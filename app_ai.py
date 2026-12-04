@@ -1479,10 +1479,10 @@ def page_stampe():
 
                 except Exception as e: st.error(f"Errore: {e}")
 
-        # --- TAB 2: COSTI PER OPERAIO ---
+    # --- TAB 2: COSTI PER OPERAIO ---
     with tab2:
         st.subheader("Genera Report Costi per Operaio")
-        st.write("Questo report mostra il dettaglio delle ore, dei costi e dei pagamenti per ogni singolo operaio.")
+        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8), dei costi e dei pagamenti per ogni singolo operaio.")
         
         with st.container():
             col_o1, col_o2 = st.columns(2)
@@ -1502,19 +1502,16 @@ def page_stampe():
             
             if btn_pdf_op or btn_excel_op:
                 try:
-                    # 1. Prendi i costi del periodo
                     query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
                     if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
                     res_man = query_man.execute()
                     df_man = pd.DataFrame(res_man.data)
 
-                    # 2. Prendi TUTTI i pagamenti specifici
                     query_pag_spec = supabase.table("pagamenti").select("*").not_.is_("costo_rif_id", "null")
                     if o_filtro_operaio != "Tutti gli operai": query_pag_spec = query_pag_spec.eq("riferimento", o_filtro_operaio)
                     res_pag_spec = query_pag_spec.execute()
                     df_pag_spec = pd.DataFrame(res_pag_spec.data)
 
-                    # 3. Prendi i pagamenti generali del periodo
                     query_pag_gen = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").is_("costo_rif_id", "null").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
                     if o_filtro_operaio != "Tutti gli operai": query_pag_gen = query_pag_gen.eq("riferimento", o_filtro_operaio)
                     res_pag_gen = query_pag_gen.execute()
@@ -1523,34 +1520,26 @@ def page_stampe():
                     if df_man.empty and df_pag_gen.empty:
                         st.warning("Nessun costo o pagamento trovato.")
                     else:
-                        # Lista degli ID di costo inclusi in questo periodo
                         costi_ids = []
                         if not df_man.empty:
-                            for r in res_man.data:
-                                costi_ids.append(f"M-{r['id']}")
-                                
+                            for r in res_man.data: costi_ids.append(f"M-{r['id']}")
                             df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
                             df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
                             df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(Ore_Totali=('ore', 'sum'), Costo_Totale=('totale', 'sum')).reset_index()
                         else:
                             df_raggruppato = pd.DataFrame(columns=['operaio', 'cantiere_id', 'CantiereNome', 'Ore_Totali', 'Costo_Totale'])
 
-                        # Mappiamo i pagamenti specifici per cantiere, MA SOLO SE il costo è incluso nel periodo
                         pag_dict = {}
                         if not df_pag_spec.empty:
                             for _, r in df_pag_spec.iterrows():
-                                rif_id = r['costo_rif_id']
-                                if rif_id in costi_ids: # <--- FIX: Prende solo i pagamenti di fatture del periodo
+                                if r['costo_rif_id'] in costi_ids: 
                                     cid = int(r['cantiere_id']) if pd.notnull(r['cantiere_id']) else 0
-                                    key = (r['riferimento'], cid)
-                                    pag_dict[key] = pag_dict.get(key, 0.0) + float(r['importo'])
+                                    pag_dict[(r['riferimento'], cid)] = pag_dict.get((r['riferimento'], cid), 0.0) + float(r['importo'])
 
-                        # Aggiungiamo la riga "Generale" se ci sono pagamenti generali
                         pag_gen_dict = {}
                         if not df_pag_gen.empty:
                             for _, r in df_pag_gen.iterrows():
                                 pag_gen_dict[r['riferimento']] = pag_gen_dict.get(r['riferimento'], 0.0) + float(r['importo'])
-                                
                             for op, tot_gen in pag_gen_dict.items():
                                 if op not in df_raggruppato['operaio'].tolist():
                                     df_raggruppato = pd.concat([df_raggruppato, pd.DataFrame([{'operaio': op, 'cantiere_id': 0, 'CantiereNome': "Generale", 'Ore_Totali': 0.0, 'Costo_Totale': 0.0}])], ignore_index=True)
@@ -1576,13 +1565,16 @@ def page_stampe():
                             elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
                             elements.append(Spacer(1, 12))
                             
-                            data_rows = [["Operaio", "Cantiere", "Ore", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
-                            grand_total_ore, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0
-                            operaio_corrente, subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0
+                            # Aggiunta la colonna Giorni
+                            data_rows = [["Operaio", "Cantiere", "Ore", "Giorni", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
+                            grand_total_ore, grand_total_giorni, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
+                            operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0, 0.0
                             
                             for _, r in df_raggruppato.iterrows():
                                 op = r['operaio']
                                 cid = r['cantiere_id']
+                                ore = float(r['Ore_Totali'])
+                                giorni = ore / 8.0 # Calcolo dei giorni
                                 
                                 if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0:
                                     pagato = pag_gen_dict.get(op, 0.0)
@@ -1592,27 +1584,43 @@ def page_stampe():
                                 saldo = float(r['Costo_Totale']) - pagato
 
                                 if operaio_corrente is not None and op != operaio_corrente:
-                                    data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                    data_rows.append(["", "", "", "", "", ""])
-                                    subtotale_ore, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0
+                                    data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
+                                    data_rows.append(["", "", "", "", "", "", ""])
+                                    subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
                                 
                                 if op != operaio_corrente: operaio_corrente = op
                                 
-                                subtotale_ore += float(r['Ore_Totali']); subtotale_costo += float(r['Costo_Totale'])
-                                subtotale_pagato += pagato; subtotale_saldo += saldo
-                                grand_total_ore += float(r['Ore_Totali']); grand_total_costo += float(r['Costo_Totale'])
-                                grand_total_pagato += pagato; grand_total_saldo += saldo
+                                subtotale_ore += ore
+                                subtotale_giorni += giorni
+                                subtotale_costo += float(r['Costo_Totale'])
+                                subtotale_pagato += pagato
+                                subtotale_saldo += saldo
                                 
-                                data_rows.append([Paragraph(str(op), style_cell), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(f"{r['Ore_Totali']:,.1f}", style_num), Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), Paragraph(f"{pagato:,.2f}", style_num), Paragraph(f"{saldo:,.2f}", style_num)])
+                                grand_total_ore += ore
+                                grand_total_giorni += giorni
+                                grand_total_costo += float(r['Costo_Totale'])
+                                grand_total_pagato += pagato
+                                grand_total_saldo += saldo
+                                
+                                data_rows.append([
+                                    Paragraph(str(op), style_cell), 
+                                    Paragraph(str(r['CantiereNome']), style_cell), 
+                                    Paragraph(f"{ore:,.1f}", style_num), 
+                                    Paragraph(f"{giorni:,.1f}", style_num), # <--- Aggiunto Giorni
+                                    Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), 
+                                    Paragraph(f"{pagato:,.2f}", style_num), 
+                                    Paragraph(f"{saldo:,.2f}", style_num)
+                                ])
                             
                             if operaio_corrente is not None:
-                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                data_rows.append(["", "", "", "", "", ""])
+                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
+                                data_rows.append(["", "", "", "", "", "", ""])
                             
                             if o_filtro_operaio == "Tutti gli operai":
-                                data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
+                                data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
                             
-                            t = Table(data_rows, colWidths=[200, 170, 50, 80, 80, 80], repeatRows=1)
+                            # Ho ristretto leggermente le colonne per far stare i 7 campi nel foglio
+                            t = Table(data_rows, colWidths=[170, 140, 45, 45, 75, 75, 75], repeatRows=1)
                             style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 9), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]
                             for i, row in enumerate(data_rows):
                                 if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE ASSOLUTO":
@@ -1631,9 +1639,12 @@ def page_stampe():
                         
                         if btn_excel_op:
                             df_excel_op = df_raggruppato.copy()
+                            df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0 # <--- Aggiunto Giorni in Excel
                             df_excel_op['Pagato'] = df_excel_op.apply(lambda r: pag_gen_dict.get(r['operaio'], 0.0) if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0 else pag_dict.get((r['operaio'], r['cantiere_id']), 0.0), axis=1)
                             df_excel_op['Saldo'] = df_excel_op['Costo_Totale'] - df_excel_op['Pagato']
-                            df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
+                            
+                            # Aggiunto 'Giorni' nella selezione delle colonne per l'Excel
+                            df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Giorni': 'Giorni (8h)', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
                             
                             scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
                             st.success(f"Excel generato con successo!")
