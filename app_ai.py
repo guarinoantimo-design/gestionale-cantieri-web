@@ -1059,7 +1059,9 @@ def page_scadenze():
     if df_vis.empty: st.info(f"Nessuna scadenza con stato '{filtro_stato}'.")
     else:
         for index, row in df_vis.iterrows():
-            col_dati, col_btn = st.columns([8, 2])
+            # Dividiamo la riga in 3 colonne: Dati, Pulsante Paga, Pulsante Elimina
+            col_dati, col_paga, col_elimina = st.columns([7, 1.5, 1.5])
+            
             with col_dati:
                 testo = f"**{row['data_scadenza_it']}** | {row['tipo']} | **{row['beneficiario']}** | € {row['importo']:,.2f} | {row['note'] or ''}"
                 if row['stato'] == 'Pagato': st.info(f"✅ {testo} (Pagato)")
@@ -1073,11 +1075,16 @@ def page_scadenze():
                         else: st.error(f"🔴 {testo} (tra {giorni} gg)")
                             
             if not st.session_state.is_viewer:
-                with col_btn:
+                with col_paga:
                     if row['stato'] == 'Da Pagare':
-                        if st.button("✅ Segna come Pagato", key=f"pay_{row['id']}"):
+                        if st.button("✅ Segna come Pagato", key=f"pay_{row['id']}", use_container_width=True):
                             st.session_state.scadenza_da_pagare = row.to_dict()
                             st.rerun()
+                with col_elimina:
+                    if st.button("🗑️ Elimina", key=f"del_scad_{row['id']}", use_container_width=True):
+                        supabase.table("scadenze").delete().eq("id", row['id']).execute()
+                        st.success("Scadenza eliminata!")
+                        st.rerun()
 
     if not st.session_state.is_viewer and 'scadenza_da_pagare' in st.session_state and st.session_state.scadenza_da_pagare:
         scad = st.session_state.scadenza_da_pagare
