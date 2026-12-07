@@ -1798,9 +1798,9 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
-        # --- TAB 7: REGISTRO GENERALE COSTI ---
+            # --- TAB 7: REGISTRO GENERALE COSTI ---
     with tab7:
-        st.subheader("Registro Generale di Tutti i Costi")
+        st.subheader("Registro Generale dei Costi")
         st.write("Visualizza tutti i costi distinguendo Cantiere, Tipologia, Data, IVA e Stato di Pagamento (con scorporo proporzionale di Imponibile e IVA).")
         
         with st.container():
@@ -1808,10 +1808,20 @@ def page_stampe():
             c_data_ini = col_c1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="c_data_ini")
             c_data_fin = col_c2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="c_data_fin")
             
-            col_c3, col_c4, col_c5 = st.columns(3)
+            col_c3, col_c4, col_c5, col_c6 = st.columns(4)
             c_cantiere = col_c3.selectbox("Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="c_cant_sel")
             c_tipologia = col_c4.selectbox("Tipologia", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="c_tipo_sel")
-            c_stato_pag = col_c5.selectbox("Stato Pagamento", ["Tutti", "Da Pagare", "Parziale", "Pagato"], key="c_stato_sel")
+            
+            # Il filtro Fornitore ha senso solo se stiamo guardando i materiali o tutti i costi
+            if c_tipologia in ["Tutti", "Materiale"]:
+                try: lista_fornitori = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
+                except: lista_fornitori = ["Tutti i fornitori"]
+                c_fornitore = col_c5.selectbox("Fornitore", lista_fornitori, key="c_forn_sel")
+            else:
+                c_fornitore = "Tutti i fornitori"
+                col_c5.info("Filtro Fornitore non attivo per questa tipologia.")
+
+            c_stato_pag = col_c6.selectbox("Stato Pagamento", ["Tutti", "Da Pagare", "Parziale", "Pagato"], key="c_stato_sel")
             
             col_btn1, col_btn2 = st.columns(2)
             btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
@@ -1829,10 +1839,11 @@ def page_stampe():
                             tot = float(r['totale'])
                             costi_list.append({"ID_Unico": f"M-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
                     
-                    # Fetch Materiali
+                    # Fetch Materiali (con filtro fornitore)
                     if c_tipologia in ["Tutti", "Materiale"]:
                         q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                         if c_cantiere[1] != 0: q_mat = q_mat.eq("cantiere_id", c_cantiere[1])
+                        if c_fornitore != "Tutti i fornitori": q_mat = q_mat.eq("fornitore", c_fornitore)
                         res_mat = q_mat.execute()
                         for r in res_mat.data:
                             imp = float(r['imponibile'])
@@ -1870,7 +1881,6 @@ def page_stampe():
                             if tot <= 0:
                                 return pd.Series({'Pag_Imp': 0, 'Pag_IVA': 0, 'Saldo_Imp': imp, 'Saldo_IVA': iva, 'Saldo_Tot': 0})
                             
-                            # Calcolo percentuale pagata (max 100%)
                             perc = min(pag / tot, 1.0)
                             
                             pag_imp = imp * perc
@@ -1923,11 +1933,14 @@ def page_stampe():
                                 
                                 def intestazione_pagina_costi(canvas, doc):
                                     canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                    canvas.drawString(30, 20, f"Registro Generale Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
+                                    canvas.drawString(30, 20, f"Registro Generale dei Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
                                     canvas.restoreState()
 
-                                elements.append(Paragraph("Registro Generale Costi", styles['Title']))
-                                elements.append(Paragraph(f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia} | Stato: {c_stato_pag}", styles['Normal']))
+                                elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
+                                filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia} | Stato: {c_stato_pag}"
+                                if c_tipologia in ["Tutti", "Materiale"]:
+                                    filter_text += f" | Fornitore: {c_fornitore}"
+                                elements.append(Paragraph(filter_text, styles['Normal']))
                                 elements.append(Spacer(1, 12))
                                 
                                 data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt.", "IVA Fatt.", "Tot. Fatt.", "Pag. Imp.", "Pag. IVA", "Saldo Imp.", "Saldo IVA", "Stato"]]
@@ -1986,7 +1999,6 @@ def page_stampe():
                                 scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
                                 st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
-
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
