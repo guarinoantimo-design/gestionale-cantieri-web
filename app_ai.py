@@ -423,7 +423,7 @@ def page_riepilogo():
     st.divider()
 
     st.subheader("📋 Report Costi e Pagamenti Specifici")
-    st.write("Qui vedi solo i pagamenti legati alle singole fatture. Il saldo è calcolato esclusivamente sui pagamenti associati.")
+    st.write("Qui vedi i costi con il loro Totale (Imponibile + IVA) per permetterti di saldare l'intera fattura.")
 
     col_d1, col_d2 = st.columns(2)
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
@@ -439,27 +439,39 @@ def page_riepilogo():
     
     costi_list = []
     try:
+        # Personale (Imponibile e Totale coincidono)
         res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
             if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
             desc = r['operaio'] + " " + (r['descrizione'] or "")
             if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
-            costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Importo": float(r['totale'])})
+            costi_list.append({
+                "ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, 
+                "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])
+            })
             
+        # Materiale (Usiamo il Totale come Importo da pagare)
         res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
             if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
             if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
-            costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Importo": float(r['imponibile'])})
+            costi_list.append({
+                "ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], 
+                "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])
+            })
     except Exception as e:
         st.error(f"Errore caricamento costi: {e}")
 
+    # Amministrativi
     if filtro_cantiere == "Tutti i cantieri":
         try:
             res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
                 if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
-                costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Importo": float(r['importo'])})
+                costi_list.append({
+                    "ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], 
+                    "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])
+                })
         except Exception as e: pass
     else:
         cid_selezionato = int(filtro_cantiere.split(" - ")[0])
@@ -467,7 +479,10 @@ def page_riepilogo():
             ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
             quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
             if quota_amm_cantiere > 0:
-                costi_list.append({"ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", "Importo": float(quota_amm_cantiere)})
+                costi_list.append({
+                    "ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", 
+                    "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)
+                })
         except Exception as e: st.error(f"Errore calcolo costi amministrativi: {e}")
 
     if not costi_list:
@@ -494,7 +509,7 @@ def page_riepilogo():
         totale_pagato = df_report['Pagato'].sum()
         totale_saldo = totale_importo - totale_pagato
 
-        st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
+        st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi c/IVA) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
         
         if not st.session_state.is_viewer:
             with st.expander("⚡ Azione Rapida: Salda tutte le fatture in sospeso per questo periodo"):
@@ -521,10 +536,13 @@ def page_riepilogo():
             pagato = row['Pagato']
             saldo = row['Saldo']
             
-            col_info, col_saldo, col_paga, col_annulla = st.columns([5, 2, 1.5, 1.5])
+            col_info, col_saldo, col_paga, col_annulla = st.columns([6, 2, 1.5, 1.5])
             
             with col_info:
-                st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Importo: **€ {row['Importo']:,.2f}**")
+                if row['Tipo'] == 'Materiale':
+                    st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Imp: € {row['Imponibile']:,.2f} + IVA {row['Aliquota_IVA']:.0f}% | **Totale: € {row['Importo']:,.2f}**")
+                else:
+                    st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Importo: **€ {row['Importo']:,.2f}**")
             with col_saldo:
                 st.markdown(f"Pagato: € {pagato:,.2f} | **Saldo: € {saldo:,.2f}**")
             
