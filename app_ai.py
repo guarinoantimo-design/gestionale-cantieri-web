@@ -544,23 +544,24 @@ def page_riepilogo():
                             st.rerun()
 
             if not st.session_state.is_viewer and st.session_state.paga_costo_attivo == id_unico:
+                st.markdown(f"#### 💶 Pagamento per: {row['Descrizione']}")
+                
+                # --- DATA E TIPO TITOLO SONO FUORI DAL FORM PER AGGIORNARSI IN TEMPO REALE ---
+                col_p1 = st.columns(1)[0]
+                p_data = col_p1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key=f"p_data_{id_unico}")
+                
+                p_tipo_scad = "Assegno"
+                if p_data > datetime.date.today():
+                    st.info(f"📅 La data inserita ({p_data.strftime('%d/%m/%Y')}) è nel futuro. Verrà creata una scadenza in 'Scadenze'.")
+                    p_tipo_scad = st.selectbox("Tipo Titolo Emesso", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key=f"p_tipo_{id_unico}")
+                
+                # --- FORM SOLO PER IMPORTI E CONFERMA ---
                 with st.form(f"form_paga_{id_unico}"):
-                    st.write(f"**Pagamento per: {row['Descrizione']}**")
+                    col_imp, col_desc = st.columns(2)
+                    p_importo = col_imp.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0, key=f"p_imp_{id_unico}")
+                    p_desc = col_desc.text_input("Descrizione / Metodo", key=f"p_desc_{id_unico}")
                     
-                    col_p1, col_p2, col_p3 = st.columns(3)
-                    p_data = col_p1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key=f"p_data_{id_unico}")
-                    p_importo = col_p2.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0, key=f"p_imp_{id_unico}")
-                    p_desc = col_p3.text_input("Descrizione / Metodo", key=f"p_desc_{id_unico}")
-                    
-                    # Se la data è nel futuro, chiediamo automaticamente il tipo di titolo
-                    p_data_scad = None
-                    p_tipo_scad = "Assegno"
-                    if p_data > datetime.date.today():
-                        st.markdown("---")
-                        st.info(f"La data inserita ({p_data.strftime('%d/%m/%Y')}) è nel futuro. Verrà creata in automatico una scadenza in 'Scadenze'.")
-                        p_tipo_scad = st.selectbox("Tipo Titolo Emesso", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key=f"p_tipo_{id_unico}")
                     st.markdown("---")
-                    
                     col_btn1, col_btn2 = st.columns(2)
                     if col_btn1.form_submit_button("Conferma Pagamento", type="primary"):
                         if row['Tipo'] == 'Personale': tipo_pag = 'Operaio'
