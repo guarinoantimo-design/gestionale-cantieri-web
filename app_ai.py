@@ -1083,15 +1083,15 @@ def page_scadenze():
             cantiere_scelta = st.selectbox("Imputa al Cantiere (opzionale)", [("Nessuno", 0)] + opzioni_cantieri, format_func=lambda x: x[0])
             conferma = st.form_submit_button("Conferma e Registra Pagamento", type="primary")
             
-                        if conferma:
+            if conferma:
                 cid = cantiere_scelta[1] if cantiere_scelta[1] != 0 else None
                 data_pag = datetime.date.today().strftime('%Y-%m-%d')
                 
                 # Verifichiamo se questa scadenza è legata a un pagamento già registrato (postdatato)
                 pag_rif = scad.get('pagamento_rif_id')
                 
-                if pd.isnull(pag_rif) or pag_rif is None:
-                    # Se non è collegata, creiamo il pagamento ora (come succedeva prima)
+                if not pag_rif or pd.isnull(pag_rif):
+                    # Se non è collegata, creiamo il pagamento ora
                     dati_pag = {
                         "data": data_pag,
                         "tipo": scad['categoria_beneficiario'],
@@ -1109,6 +1109,7 @@ def page_scadenze():
                 st.session_state.scadenza_da_pagare = None
                 st.success("Scadenza saldata con successo!")
                 st.rerun()
+                
         if st.button("Annulla"):
             st.session_state.scadenza_da_pagare = None; st.rerun()
 
