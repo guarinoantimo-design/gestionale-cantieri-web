@@ -1823,182 +1823,154 @@ def page_stampe():
 
             c_stato_pag = col_c6.selectbox("Stato Pagamento", ["Tutti", "Da Pagare", "Parziale", "Pagato"], key="c_stato_sel")
             
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
-            btn_excel_costi = col_btn2.button("📊 Genera Excel Registro Costi", type="secondary", use_container_width=True)
+        try:
+            costi_list = []
+            # Fetch Personale
+            if c_tipologia in ["Tutti", "Personale"]:
+                q_man = supabase.table("costo_manodopera").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
+                if c_cantiere[1] != 0: q_man = q_man.eq("cantiere_id", c_cantiere[1])
+                res_man = q_man.execute()
+                for r in res_man.data:
+                    tot = float(r['totale'])
+                    costi_list.append({"ID_Unico": f"M-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
             
-            if btn_pdf_costi or btn_excel_costi:
-                try:
-                    costi_list = []
-                    # Fetch Personale
-                    if c_tipologia in ["Tutti", "Personale"]:
-                        q_man = supabase.table("costo_manodopera").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
-                        if c_cantiere[1] != 0: q_man = q_man.eq("cantiere_id", c_cantiere[1])
-                        res_man = q_man.execute()
-                        for r in res_man.data:
-                            tot = float(r['totale'])
-                            costi_list.append({"ID_Unico": f"M-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
+            # Fetch Materiali
+            if c_tipologia in ["Tutti", "Materiale"]:
+                q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
+                if c_cantiere[1] != 0: q_mat = q_mat.eq("cantiere_id", c_cantiere[1])
+                if c_fornitore != "Tutti i fornitori": q_mat = q_mat.eq("fornitore", c_fornitore)
+                res_mat = q_mat.execute()
+                for r in res_mat.data:
+                    imp = float(r['imponibile'])
+                    aliquota = float(r['iva'])
+                    importo_iva = imp * (aliquota / 100)
+                    costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Materiale", "Descrizione": r['fornitore'], "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva})
+            
+            # Fetch Amministrativo
+            if c_tipologia in ["Tutti", "Amministrativo"]:
+                q_amm = supabase.table("costo_amministrativo").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
+                res_amm = q_amm.execute()
+                for r in res_amm.data:
+                    imp = float(r['importo'])
+                    costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Data": r['data'], "Cantiere": "Generale", "Tipologia": "Amministrativo", "Descrizione": r['descrizione'], "Imponibile": imp, "IVA": 0.0, "Totale": imp})
+
+            if not costi_list:
+                st.warning("Nessun costo trovato con i filtri selezionati.")
+                df_costi = pd.DataFrame()
+            else:
+                df_costi = pd.DataFrame(costi_list)
+                
+                # Fetch pagamenti specifici
+                res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
+                df_pag_rif = pd.DataFrame(res_pag_rif.data)
+                pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict() if not df_pag_rif.empty else {}
+
+                df_costi['Pagato'] = df_costi['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
+                
+                # Logica di scorporo Imponibile e IVA
+                def calcola_scorporo(row):
+                    tot = row['Totale']; pag = row['Pagato']; imp = row['Imponibile']; iva = row['IVA']
+                    if tot <= 0: return pd.Series({'Pag_Imp': 0, 'Pag_IVA': 0, 'Saldo_Imp': imp, 'Saldo_IVA': iva, 'Saldo_Tot': 0})
+                    perc = min(pag / tot, 1.0)
+                    pag_imp = imp * perc; pag_iva = iva * perc
+                    return pd.Series({'Pag_Imp': pag_imp, 'Pag_IVA': pag_iva, 'Saldo_Imp': imp - pag_imp, 'Saldo_IVA': iva - pag_iva, 'Saldo_Tot': tot - pag})
+
+                df_costi = pd.concat([df_costi, df_costi.apply(calcola_scorporo, axis=1)], axis=1)
+
+                def get_stato(row):
+                    if row['Pagato'] <= 0: return "Da Pagare"
+                    elif row['Saldo_Tot'] > 0.01: return "Parziale"
+                    else: return "Pagato"
+                
+                df_costi['Stato'] = df_costi.apply(get_stato, axis=1)
+
+                if c_stato_pag != "Tutti":
+                    df_costi = df_costi[df_costi['Stato'] == c_stato_pag]
+
+                if df_costi.empty:
+                    st.warning("Nessun costo trovato con questo stato di pagamento.")
+                else:
+                    df_costi = df_costi.sort_values(by="Data", ascending=False)
                     
-                    # Fetch Materiali (con filtro fornitore)
-                    if c_tipologia in ["Tutti", "Materiale"]:
-                        q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
-                        if c_cantiere[1] != 0: q_mat = q_mat.eq("cantiere_id", c_cantiere[1])
-                        if c_fornitore != "Tutti i fornitori": q_mat = q_mat.eq("fornitore", c_fornitore)
-                        res_mat = q_mat.execute()
-                        for r in res_mat.data:
-                            imp = float(r['imponibile'])
-                            aliquota = float(r['iva'])
-                            importo_iva = imp * (aliquota / 100)
-                            costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Materiale", "Descrizione": r['fornitore'], "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva})
+                    # Visualizzazione Web (Anteprima)
+                    df_web = df_costi.copy()
+                    df_web['Data'] = df_web['Data'].apply(formatta_data_italiana)
+                    df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
+                    df_web = df_web.rename(columns={
+                        'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 
+                        'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 
+                        'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'
+                    })
                     
-                    # Fetch Amministrativo
-                    if c_tipologia in ["Tutti", "Amministrativo"]:
-                        q_amm = supabase.table("costo_amministrativo").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
-                        res_amm = q_amm.execute()
-                        for r in res_amm.data:
-                            imp = float(r['importo'])
-                            costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Data": r['data'], "Cantiere": "Generale", "Tipologia": "Amministrativo", "Descrizione": r['descrizione'], "Imponibile": imp, "IVA": 0.0, "Totale": imp})
+                    st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} | **Totale Pagato:** € {df_costi['Pagato'].sum():,.2f} | **Saldo Residuo:** € {df_costi['Saldo_Tot'].sum():,.2f}")
+                    st.dataframe(df_web, use_container_width=True)
+                    
+                    st.divider()
+                    # Pulsanti di esportazione spostati SOTTO la tabella
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
+                    btn_excel_costi = col_btn2.button("📊 Genera Excel Registro Costi", type="secondary", use_container_width=True)
 
-                    if not costi_list:
-                        st.warning("Nessun costo trovato con i filtri selezionati.")
-                    else:
-                        df_costi = pd.DataFrame(costi_list)
-                        
-                        # Fetch pagamenti specifici
-                        res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
-                        df_pag_rif = pd.DataFrame(res_pag_rif.data)
-                        pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict() if not df_pag_rif.empty else {}
+                    if btn_pdf_costi:
+                        try:
+                            filename = f"Registro_Costi_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=2)
+                            
+                            def intestazione_pagina_costi(canvas, doc):
+                                canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                                canvas.drawString(30, 20, f"Registro Generale dei Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
+                                canvas.restoreState()
 
-                        df_costi['Pagato'] = df_costi['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
-                        
-                        # --- LOGICA DI SCOMPORTO IMPONIBILE E IVA PROPORZIONALE ---
-                        def calcola_scorporo(row):
-                            tot = row['Totale']
-                            pag = row['Pagato']
-                            imp = row['Imponibile']
-                            iva = row['IVA']
+                            elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
+                            filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia} | Stato: {c_stato_pag}"
+                            if c_tipologia in ["Tutti", "Materiale"]: filter_text += f" | Fornitore: {c_fornitore}"
+                            elements.append(Paragraph(filter_text, styles['Normal']))
+                            elements.append(Spacer(1, 12))
                             
-                            if tot <= 0:
-                                return pd.Series({'Pag_Imp': 0, 'Pag_IVA': 0, 'Saldo_Imp': imp, 'Saldo_IVA': iva, 'Saldo_Tot': 0})
+                            data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt.", "IVA Fatt.", "Tot. Fatt.", "Pag. Imp.", "Pag. IVA", "Saldo Imp.", "Saldo IVA", "Stato"]]
+                            for _, r in df_costi.iterrows():
+                                data_rows.append([
+                                    formatta_data_italiana(r['Data']), Paragraph(str(r['Cantiere']), style_cell), str(r['Tipologia']), Paragraph(str(r['Descrizione']), style_cell), 
+                                    Paragraph(f"{r['Imponibile']:,.2f}", style_num), Paragraph(f"{r['IVA']:,.2f}", style_num), Paragraph(f"{r['Totale']:,.2f}", style_num), 
+                                    Paragraph(f"{r['Pag_Imp']:,.2f}", style_num), Paragraph(f"{r['Pag_IVA']:,.2f}", style_num), Paragraph(f"{r['Saldo_Imp']:,.2f}", style_num), 
+                                    Paragraph(f"{r['Saldo_IVA']:,.2f}", style_num), r['Stato']
+                                ])
                             
-                            perc = min(pag / tot, 1.0)
+                            data_rows.append(["", "", "", "TOTALI", f"{df_costi['Imponibile'].sum():,.2f}", f"{df_costi['IVA'].sum():,.2f}", f"{df_costi['Totale'].sum():,.2f}", f"{df_costi['Pag_Imp'].sum():,.2f}", f"{df_costi['Pag_IVA'].sum():,.2f}", f"{df_costi['Saldo_Imp'].sum():,.2f}", f"{df_costi['Saldo_IVA'].sum():,.2f}", ""])
                             
-                            pag_imp = imp * perc
-                            pag_iva = iva * perc
+                            t = Table(data_rows, colWidths=[45, 85, 45, 130, 50, 45, 50, 50, 45, 50, 45, 40], repeatRows=1)
+                            style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]
                             
-                            saldo_imp = imp - pag_imp
-                            saldo_iva = iva - pag_iva
-                            saldo_tot = tot - pag
+                            for i, row in df_costi.iterrows():
+                                idx = i + 1
+                                if row['Stato'] == "Da Pagare": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FADBD8")))
+                                elif row['Stato'] == "Parziale": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FDEBD0")))
+                                elif row['Stato'] == "Pagato": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#D5F4E6")))
                             
-                            return pd.Series({'Pag_Imp': pag_imp, 'Pag_IVA': pag_iva, 'Saldo_Imp': saldo_imp, 'Saldo_IVA': saldo_iva, 'Saldo_Tot': saldo_tot})
-
-                        df_scorporo = df_costi.apply(calcola_scorporo, axis=1)
-                        df_costi = pd.concat([df_costi, df_scorporo], axis=1)
-
-                        def get_stato(row):
-                            if row['Pagato'] <= 0: return "Da Pagare"
-                            elif row['Saldo_Tot'] > 0.01: return "Parziale"
-                            else: return "Pagato"
-                        
-                        df_costi['Stato'] = df_costi.apply(get_stato, axis=1)
-
-                        if c_stato_pag != "Tutti":
-                            df_costi = df_costi[df_costi['Stato'] == c_stato_pag]
-
-                        if df_costi.empty:
-                            st.warning("Nessun costo trovato con questo stato di pagamento.")
-                        else:
-                            df_costi = df_costi.sort_values(by="Data", ascending=False)
+                            t.setStyle(TableStyle(style_cmds))
+                            elements.append(t)
                             
-                            # Visualizzazione Web
-                            df_web = df_costi.copy()
-                            df_web['Data'] = df_web['Data'].apply(formatta_data_italiana)
-                            df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
-                            df_web = df_web.rename(columns={
-                                'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 
-                                'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 
-                                'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'
-                            })
-                            st.dataframe(df_web, use_container_width=True)
+                            doc.build(elements, onFirstPage=intestazione_pagina_costi, onLaterPages=intestazione_pagina_costi)
+                            st.success(f"PDF generato con successo!")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
+                        except Exception as e: st.error(f"Errore PDF: {e}")
+                    
+                    if btn_excel_costi:
+                        try:
+                            df_excel = df_costi.copy()
+                            df_excel['Data'] = pd.to_datetime(df_excel['Data']).dt.strftime('%d/%m/%Y')
+                            df_excel = df_excel[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
+                            df_excel = df_excel.rename(columns={'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'})
                             
-                            st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} | **Totale Pagato:** € {df_costi['Pagato'].sum():,.2f} | **Saldo Residuo:** € {df_costi['Saldo_Tot'].sum():,.2f}")
-                            
-                            if btn_pdf_costi:
-                                filename = f"Registro_Costi_{datetime.date.today()}.pdf"
-                                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                                elements = []
-                                styles = getSampleStyleSheet()
-                                style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=0)
-                                style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=2)
-                                
-                                def intestazione_pagina_costi(canvas, doc):
-                                    canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                    canvas.drawString(30, 20, f"Registro Generale dei Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
-                                    canvas.restoreState()
-
-                                elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
-                                filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia} | Stato: {c_stato_pag}"
-                                if c_tipologia in ["Tutti", "Materiale"]:
-                                    filter_text += f" | Fornitore: {c_fornitore}"
-                                elements.append(Paragraph(filter_text, styles['Normal']))
-                                elements.append(Spacer(1, 12))
-                                
-                                data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt.", "IVA Fatt.", "Tot. Fatt.", "Pag. Imp.", "Pag. IVA", "Saldo Imp.", "Saldo IVA", "Stato"]]
-                                for _, r in df_costi.iterrows():
-                                    data_rows.append([
-                                        formatta_data_italiana(r['Data']), 
-                                        Paragraph(str(r['Cantiere']), style_cell), 
-                                        str(r['Tipologia']), 
-                                        Paragraph(str(r['Descrizione']), style_cell), 
-                                        Paragraph(f"{r['Imponibile']:,.2f}", style_num), 
-                                        Paragraph(f"{r['IVA']:,.2f}", style_num), 
-                                        Paragraph(f"{r['Totale']:,.2f}", style_num), 
-                                        Paragraph(f"{r['Pag_Imp']:,.2f}", style_num), 
-                                        Paragraph(f"{r['Pag_IVA']:,.2f}", style_num), 
-                                        Paragraph(f"{r['Saldo_Imp']:,.2f}", style_num), 
-                                        Paragraph(f"{r['Saldo_IVA']:,.2f}", style_num), 
-                                        r['Stato']
-                                    ])
-                                
-                                data_rows.append(["", "", "", "TOTALI", 
-                                                  f"{df_costi['Imponibile'].sum():,.2f}", 
-                                                  f"{df_costi['IVA'].sum():,.2f}", 
-                                                  f"{df_costi['Totale'].sum():,.2f}", 
-                                                  f"{df_costi['Pag_Imp'].sum():,.2f}", 
-                                                  f"{df_costi['Pag_IVA'].sum():,.2f}", 
-                                                  f"{df_costi['Saldo_Imp'].sum():,.2f}", 
-                                                  f"{df_costi['Saldo_IVA'].sum():,.2f}", ""])
-                                
-                                # Larghezze ottimizzate per 12 colonne
-                                t = Table(data_rows, colWidths=[45, 85, 45, 130, 50, 45, 50, 50, 45, 50, 45, 40], repeatRows=1)
-                                style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]
-                                
-                                # Colora le righe in base allo stato (colonna 11)
-                                for i, row in df_costi.iterrows():
-                                    idx = i + 1
-                                    if row['Stato'] == "Da Pagare": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FADBD8")))
-                                    elif row['Stato'] == "Parziale": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FDEBD0")))
-                                    elif row['Stato'] == "Pagato": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#D5F4E6")))
-                                
-                                t.setStyle(TableStyle(style_cmds))
-                                elements.append(t)
-                                
-                                doc.build(elements, onFirstPage=intestazione_pagina_costi, onLaterPages=intestazione_pagina_costi)
-                                st.success(f"PDF generato con successo!")
-                                with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
-                            
-                            if btn_excel_costi:
-                                df_excel = df_costi.copy()
-                                df_excel['Data'] = pd.to_datetime(df_excel['Data']).dt.strftime('%d/%m/%Y')
-                                df_excel = df_excel[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
-                                df_excel = df_excel.rename(columns={
-                                    'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 
-                                    'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 
-                                    'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'
-                                })
-                                scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
-                                st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
+                            st.success(f"Excel generato con successo!")
+                        except Exception as e: st.error(f"Errore Excel: {e}")
+        except Exception as e: 
+            st.error(f"Errore nel caricamento dei dati: {e}")
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
