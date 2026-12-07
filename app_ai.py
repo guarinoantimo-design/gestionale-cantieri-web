@@ -417,8 +417,6 @@ def page_riepilogo():
                         st.rerun()
             except Exception as e:
                 st.error(f"Errore nel recupero dei pagamenti: {e}")
-    else:
-        st.info("Modalità Sola Lettura: non puoi registrare nuovi pagamenti.")
 
     st.divider()
 
@@ -439,39 +437,26 @@ def page_riepilogo():
     
     costi_list = []
     try:
-        # Personale (Imponibile e Totale coincidono)
         res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
             if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
             desc = r['operaio'] + " " + (r['descrizione'] or "")
             if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
-            costi_list.append({
-                "ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, 
-                "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])
-            })
+            costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
             
-        # Materiale (Usiamo il Totale come Importo da pagare)
         res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
             if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
             if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
-            costi_list.append({
-                "ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], 
-                "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])
-            })
-    except Exception as e:
-        st.error(f"Errore caricamento costi: {e}")
+            costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
+    except Exception as e: st.error(f"Errore caricamento costi: {e}")
 
-    # Amministrativi
     if filtro_cantiere == "Tutti i cantieri":
         try:
             res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
                 if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
-                costi_list.append({
-                    "ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], 
-                    "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])
-                })
+                costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
         except Exception as e: pass
     else:
         cid_selezionato = int(filtro_cantiere.split(" - ")[0])
@@ -479,14 +464,10 @@ def page_riepilogo():
             ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
             quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
             if quota_amm_cantiere > 0:
-                costi_list.append({
-                    "ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", 
-                    "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)
-                })
+                costi_list.append({"ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)})
         except Exception as e: st.error(f"Errore calcolo costi amministrativi: {e}")
 
-    if not costi_list:
-        st.info("Nessun costo trovato con i filtri selezionati.")
+    if not costi_list: st.info("Nessun costo trovato con i filtri selezionati.")
     else:
         df_report = pd.DataFrame(costi_list)
         cant_map = {r['id']: r['indirizzo'] for r in df_cantieri.to_dict('records')} if not df_cantieri.empty else {}
@@ -567,6 +548,17 @@ def page_riepilogo():
                     p_importo = col_p2.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0)
                     p_desc = col_p3.text_input("Descrizione / Metodo")
                     
+                    # --- NUOVO BLOCCO POSTDATATO ---
+                    st.markdown("---")
+                    is_postdatato = st.checkbox("📅 Questo è un pagamento Postdatato (Assegno, Ri.Ba., ecc.)")
+                    p_data_scad = None
+                    p_tipo_scad = "Assegno"
+                    if is_postdatato:
+                        col_d1, col_d2 = st.columns(2)
+                        p_data_scad = col_d1.date_input("Data Scadenza Futura", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
+                        p_tipo_scad = col_d2.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"])
+                    st.markdown("---")
+                    
                     col_btn1, col_btn2 = st.columns(2)
                     if col_btn1.form_submit_button("Conferma Pagamento", type="primary"):
                         if row['Tipo'] == 'Personale': tipo_pag = 'Operaio'
@@ -575,9 +567,29 @@ def page_riepilogo():
                             
                         dati_pag = {"data": p_data.strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": row['Rif'], "importo": p_importo, "descrizione": p_desc or f"Saldo fattura {row['Tipo']}", "costo_rif_id": id_unico}
                         if pd.notnull(row['cantiere_id']): dati_pag["cantiere_id"] = int(row['cantiere_id'])
-                        supabase.table("pagamenti").insert(dati_pag).execute()
+                        
+                        # Eseguiamo l'inserimento del pagamento e recuperiamo l'ID
+                        res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
+                        
+                        # Se è postdatato, creiamo anche la scadenza
+                        if is_postdatato and res_pag.data:
+                            id_nuovo_pag = res_pag.data[0]['id']
+                            supabase.table("scadenze").insert({
+                                "data_emissione": p_data.strftime('%Y-%m-%d'),
+                                "data_scadenza": p_data_scad.strftime('%Y-%m-%d'),
+                                "tipo": p_tipo_scad,
+                                "categoria_beneficiario": tipo_pag,
+                                "beneficiario": row['Rif'],
+                                "importo": p_importo,
+                                "note": f"Saldo fattura {row['Tipo']} - {row['Descrizione']}",
+                                "stato": "Da Pagare",
+                                "pagamento_rif_id": id_nuovo_pag # <--- Colleghiamo la scadenza al pagamento
+                            }).execute()
+                            st.success("Pagamento registrato e scadenza futura creata!")
+                        else:
+                            st.success("Pagamento registrato con successo!")
+                            
                         st.session_state.paga_costo_attivo = None
-                        st.success("Pagamento registrato con successo!")
                         st.rerun()
                     if col_btn2.form_submit_button("Annulla"):
                         st.session_state.paga_costo_attivo = None
