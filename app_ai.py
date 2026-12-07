@@ -548,21 +548,17 @@ def page_riepilogo():
                     st.write(f"**Pagamento per: {row['Descrizione']}**")
                     
                     col_p1, col_p2, col_p3 = st.columns(3)
-                    # Aggiunti i key univoci per evitare reset dei campi
-                    p_data = col_p1.date_input("Data Pagamento / Emissione", datetime.date.today(), format="DD/MM/YYYY", key=f"p_data_{id_unico}")
+                    p_data = col_p1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key=f"p_data_{id_unico}")
                     p_importo = col_p2.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0, key=f"p_imp_{id_unico}")
                     p_desc = col_p3.text_input("Descrizione / Metodo", key=f"p_desc_{id_unico}")
                     
-                    st.markdown("---")
-                    scelta_pag = st.radio("Modalità di Pagamento", ["Immediato (Bonifico/Contanti)", "Postdatato (Assegno, Ri.Ba., ecc.)"], horizontal=True, key=f"p_scelta_{id_unico}")
-                    
+                    # Se la data è nel futuro, chiediamo automaticamente il tipo di titolo
                     p_data_scad = None
                     p_tipo_scad = "Assegno"
-                    if scelta_pag.startswith("Postdatato"):
-                        col_d1, col_d2 = st.columns(2)
-                        # Aggiunto key univoco anche qui
-                        p_data_scad = col_d1.date_input("Data Scadenza Titolo", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY", key=f"p_scad_{id_unico}")
-                        p_tipo_scad = col_d2.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key=f"p_tipo_{id_unico}")
+                    if p_data > datetime.date.today():
+                        st.markdown("---")
+                        st.info(f"La data inserita ({p_data.strftime('%d/%m/%Y')}) è nel futuro. Verrà creata in automatico una scadenza in 'Scadenze'.")
+                        p_tipo_scad = st.selectbox("Tipo Titolo Emesso", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key=f"p_tipo_{id_unico}")
                     st.markdown("---")
                     
                     col_btn1, col_btn2 = st.columns(2)
@@ -576,11 +572,12 @@ def page_riepilogo():
                         
                         res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
                         
-                        if scelta_pag.startswith("Postdatato") and res_pag.data and p_data_scad:
+                        # Logica automatica: se la data è futura, crea la scadenza
+                        if p_data > datetime.date.today() and res_pag.data:
                             id_nuovo_pag = res_pag.data[0]['id']
                             supabase.table("scadenze").insert({
-                                "data_emissione": p_data.strftime('%Y-%m-%d'),
-                                "data_scadenza": p_data_scad.strftime('%Y-%m-%d'),
+                                "data_emissione": datetime.date.today().strftime('%Y-%m-%d'),
+                                "data_scadenza": p_data.strftime('%Y-%m-%d'),
                                 "tipo": p_tipo_scad,
                                 "categoria_beneficiario": tipo_pag,
                                 "beneficiario": row['Rif'],
@@ -589,7 +586,7 @@ def page_riepilogo():
                                 "stato": "Da Pagare",
                                 "pagamento_rif_id": id_nuovo_pag
                             }).execute()
-                            st.success(f"Pagamento registrato e scadenza creata per il giorno {p_data_scad.strftime('%d/%m/%Y')}!")
+                            st.success(f"Pagamento registrato e scadenza creata per il giorno {p_data.strftime('%d/%m/%Y')}!")
                         else:
                             st.success("Pagamento registrato con successo!")
                             
