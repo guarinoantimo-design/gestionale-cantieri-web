@@ -74,23 +74,16 @@ if 'current_page' not in st.session_state:
 if 'is_admin' not in st.session_state:
     st.session_state.is_admin = False
 
-def login_page():
-    st.markdown("<h1 style='text-align: center; color: #2C3E50;'>🏗️ Gestionale Cantieri</h1>", unsafe_allow_html=True)
-    col1, col2, col3 = st.columns([1, 2, 1])
-    with col2:
-        with st.form("login_form"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
-            submit = st.form_submit_button("Accedi", use_container_width=True)
-            if submit:
-                user = verify_login(username, password)
-                if user:
-                    st.session_state.logged_in = True
-                    st.session_state.username = user[0]
-                    st.session_state.is_admin = user[1]
-                    st.rerun()
-                else:
-                    st.error("Credenziali non valide.")
+ if submit:
+     user = verify_login(username, password)
+     if user:
+         st.session_state.logged_in = True
+         st.session_state.username = user[0]
+         st.session_state.is_admin = user[1]
+         st.session_state.is_viewer = user[2] # Nuovo salvataggio in sessione
+         st.rerun()
+     else:
+         st.error("Credenziali non valide.")
 
 # --- FUNZIONI DI SUPPORTO ---
 def get_cantieri():
