@@ -55,12 +55,13 @@ def torna_alla_home():
 # --- AUTENTICAZIONE ---
 def verify_login(username, password):
     try:
-        response = supabase.table("users").select("password_hash, is_admin").eq("username", username).execute()
+        # Aggiunto "is_viewer" alla selezione
+        response = supabase.table("users").select("password_hash, is_admin, is_viewer").eq("username", username).execute()
         if response.data:
             user = response.data[0]
             hashed_pw = hashlib.sha256(password.encode()).hexdigest()
             if user['password_hash'] == hashed_pw:
-                return (username, user['is_admin'])
+                return (username, user['is_admin'], user.get('is_viewer', False))
         return None
     except Exception as e:
         st.error(f"Errore di connessione: {e}")
