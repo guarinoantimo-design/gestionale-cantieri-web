@@ -536,26 +536,34 @@ def page_riepilogo():
                 with col_annulla:
                     if pagato > 0:
                         if st.button("❌ Annulla", key=f"btn_ann_{id_unico}", use_container_width=True):
+                            # FIX 1: Elimina anche le eventuali scadenze collegate al pagamento
+                            res_pags = supabase.table("pagamenti").select("id").eq("costo_rif_id", id_unico).execute()
+                            for p in res_pags.data:
+                                supabase.table("scadenze").delete().eq("pagamento_rif_id", p['id']).execute()
+                            
+                            # Elimina il pagamento
                             supabase.table("pagamenti").delete().eq("costo_rif_id", id_unico).execute()
-                            st.success("Pagamento specifico annullato! Il saldo è stato ripristinato.")
+                            st.success("Pagamento e relative scadenze annullati con successo!")
                             st.rerun()
 
             if not st.session_state.is_viewer and st.session_state.paga_costo_attivo == id_unico:
                 with st.form(f"form_paga_{id_unico}"):
                     st.write(f"**Pagamento per: {row['Descrizione']}**")
+                    
                     col_p1, col_p2, col_p3 = st.columns(3)
-                    p_data = col_p1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY")
+                    p_data = col_p1.date_input("Data Pagamento / Emissione", datetime.date.today(), format="DD/MM/YYYY")
                     p_importo = col_p2.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0)
                     p_desc = col_p3.text_input("Descrizione / Metodo")
                     
-                    # --- NUOVO BLOCCO POSTDATATO ---
+                    # FIX 2: Gestione Postdatato più chiara con scelta obbligatoria
                     st.markdown("---")
-                    is_postdatato = st.checkbox("📅 Questo è un pagamento Postdatato (Assegno, Ri.Ba., ecc.)")
+                    scelta_pag = st.radio("Modalità di Pagamento", ["Immediato (Bonifico/Contanti)", "Postdatato (Assegno, Ri.Ba., ecc.)"], horizontal=True)
+                    
                     p_data_scad = None
                     p_tipo_scad = "Assegno"
-                    if is_postdatato:
+                    if scelta_pag.startswith("Postdatato"):
                         col_d1, col_d2 = st.columns(2)
-                        p_data_scad = col_d1.date_input("Data Scadenza Futura", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
+                        p_data_scad = col_d1.date_input("Data Scadenza Titolo (Es. 28/02/2027)", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
                         p_tipo_scad = col_d2.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"])
                     st.markdown("---")
                     
@@ -568,24 +576,24 @@ def page_riepilogo():
                         dati_pag = {"data": p_data.strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": row['Rif'], "importo": p_importo, "descrizione": p_desc or f"Saldo fattura {row['Tipo']}", "costo_rif_id": id_unico}
                         if pd.notnull(row['cantiere_id']): dati_pag["cantiere_id"] = int(row['cantiere_id'])
                         
-                        # Eseguiamo l'inserimento del pagamento e recuperiamo l'ID
+                        # Esegue l'inserimento del pagamento
                         res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
                         
-                        # Se è postdatato, creiamo anche la scadenza
-                        if is_postdatato and res_pag.data:
+                        # Se postdatato, crea la scadenza usando ESATTAMENTE la data scelta (p_data_scad)
+                        if scelta_pag.startswith("Postdatato") and res_pag.data:
                             id_nuovo_pag = res_pag.data[0]['id']
                             supabase.table("scadenze").insert({
-                                "data_emissione": p_data.strftime('%Y-%m-%d'),
-                                "data_scadenza": p_data_scad.strftime('%Y-%m-%d'),
+                                "data_emissione": p_data.strftime('%Y-%m-%d'), # Data in cui viene emesso l'assegno
+                                "data_scadenza": p_data_scad.strftime('%Y-%m-%d'), # Data scelta dall'utente per l'incasso
                                 "tipo": p_tipo_scad,
                                 "categoria_beneficiario": tipo_pag,
                                 "beneficiario": row['Rif'],
                                 "importo": p_importo,
                                 "note": f"Saldo fattura {row['Tipo']} - {row['Descrizione']}",
                                 "stato": "Da Pagare",
-                                "pagamento_rif_id": id_nuovo_pag # <--- Colleghiamo la scadenza al pagamento
+                                "pagamento_rif_id": id_nuovo_pag
                             }).execute()
-                            st.success("Pagamento registrato e scadenza futura creata!")
+                            st.success("Pagamento registrato e scadenza creata per il giorno scelto!")
                         else:
                             st.success("Pagamento registrato con successo!")
                             
