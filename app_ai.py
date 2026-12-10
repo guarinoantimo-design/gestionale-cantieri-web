@@ -352,6 +352,14 @@ def page_riepilogo():
     torna_alla_home()
     st.title("💸 Pagamenti e Riepilogo")
     
+    # --- FILTRO CANTIERE IN ALTO ---
+    try: df_cantieri = get_cantieri()
+    except: df_cantieri = pd.DataFrame()
+    
+    col_f1, col_f2 = st.columns([3, 1])
+    opzioni_cantieri = ["Tutti i cantieri"] + [f"{row['id']} - {row['indirizzo']}" for _, row in df_cantieri.iterrows()] if not df_cantieri.empty else ["Tutti i cantieri"]
+    filtro_cantiere_globale = col_f1.selectbox("🏗️ Filtra per Cantiere (influenza i totali e l'azione rapida)", opzioni_cantieri, key="filtro_cantiere_globale")
+    
     if not st.session_state.is_viewer:
         with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
             st.write("Usa questo modulo per acconti o pagamenti che non puoi associare a una fattura specifica.")
@@ -360,11 +368,10 @@ def page_riepilogo():
                 df_fornitori = get_fornitori()
                 res_cat = supabase.table("categorie_amministrative").select("nome").execute()
                 lista_categorie = [c['nome'] for c in res_cat.data]
-                df_cantieri = get_cantieri()
             except: 
                 st.error("Errore anagrafiche"); return
                 
-            opzioni_cantieri = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
+            opzioni_cantieri_modulo = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
 
             with st.form("form_pag_generico"):
                 col1, col2, col3 = st.columns(3)
@@ -378,7 +385,7 @@ def page_riepilogo():
                 g_rif = col3.selectbox("Beneficiario", g_lista if g_lista else ["Nessuno"])
                 
                 col4, col5 = st.columns(2)
-                g_cantiere = col4.selectbox("Cantiere (opzionale)", opzioni_cantieri, format_func=lambda x: x[0])
+                g_cantiere = col4.selectbox("Cantiere (opzionale)", opzioni_cantieri_modulo, format_func=lambda x: x[0])
                 g_importo = col5.number_input("Importo (€)", min_value=0.01, step=10.0)
                 g_desc = st.text_input("Descrizione / Metodo")
                 
@@ -427,31 +434,25 @@ def page_riepilogo():
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
     data_fine_report = col_d2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="data_fine_report")
 
-    col_r1, col_r2 = st.columns(2)
-    try: df_cantieri = get_cantieri()
-    except: df_cantieri = pd.DataFrame()
-
-    opzioni_cantieri = ["Tutti i cantieri"] + [f"{row['id']} - {row['indirizzo']}" for _, row in df_cantieri.iterrows()] if not df_cantieri.empty else ["Tutti i cantieri"]
-    filtro_cantiere = col_r1.selectbox("Seleziona Cantiere", opzioni_cantieri, key="filtro_cantiere_report")
-    filtro_descrizione = col_r2.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
+    filtro_descrizione = st.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
     
     costi_list = []
     try:
         res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
-            if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
+            if filtro_cantiere_globale != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere_globale.split(" - ")[0]: continue
             desc = r['operaio'] + " " + (r['descrizione'] or "")
             if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
             costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
             
         res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
         for r in res.data:
-            if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
+            if filtro_cantiere_globale != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere_globale.split(" - ")[0]: continue
             if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
             costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
     except Exception as e: st.error(f"Errore caricamento costi: {e}")
 
-    if filtro_cantiere == "Tutti i cantieri":
+    if filtro_cantiere_globale == "Tutti i cantieri":
         try:
             res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
@@ -459,7 +460,7 @@ def page_riepilogo():
                 costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
         except Exception as e: pass
     else:
-        cid_selezionato = int(filtro_cantiere.split(" - ")[0])
+        cid_selezionato = int(filtro_cantiere_globale.split(" - ")[0])
         try:
             ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
             quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
@@ -534,7 +535,6 @@ def page_riepilogo():
 
                     if st.button("💶 Salda Tutte le Fatture", type="primary", key="rapido_btn_salda"):
                         with st.spinner("Registrazione dei pagamenti in corso..."):
-                            # --- LOGICA IMMEDIATO ---
                             if tipo_saldo == "Immediato (Oggi)":
                                 for _, r in df_da_saldare.iterrows():
                                     tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
@@ -542,7 +542,6 @@ def page_riepilogo():
                                     if pd.notnull(r['cantiere_id']): dati_pag["cantiere_id"] = int(r['cantiere_id'])
                                     supabase.table("pagamenti").insert(dati_pag).execute()
                                     
-                            # --- LOGICA POSTDATATO SINGOLO ---
                             elif tipo_saldo == "Postdatato (Singola Scadenza)":
                                 for _, r in df_da_saldare.iterrows():
                                     tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
@@ -564,12 +563,10 @@ def page_riepilogo():
                                             "pagamento_rif_id": id_nuovo_pag
                                         }).execute()
 
-                            # --- LOGICA PERSONALIZZATA ---
                             elif tipo_saldo == "Personalizzato (Date e Importi Manuali)":
                                 if totale_assegnato <= 0:
                                     st.error("Inserisci almeno una rata.")
                                 else:
-                                    # Prepariamo il pool di fatture
                                     pool_fatture = []
                                     for _, r in df_da_saldare.iterrows():
                                         pool_fatture.append({'ID_Unico': r['ID_Unico'], 'Rif': r['Rif'], 'Tipo': r['Tipo'], 'cantiere_id': r['cantiere_id'], 'Saldo': r['Saldo']})
@@ -696,37 +693,6 @@ def page_riepilogo():
                         st.session_state.paga_costo_attivo = None
                         st.rerun()
             st.divider()
-
-    st.subheader("📈 Andamento Economico")
-    try:
-        res_inc = supabase.table("incassi").select("data, imponibile").execute()
-        res_man = supabase.table("costo_manodopera").select("data, totale").execute()
-        res_mat = supabase.table("costo_materiali").select("data, imponibile").execute()
-        res_amm = supabase.table("costo_amministrativo").select("data, importo").execute()
-        
-        all_movs = []
-        if res_inc.data: all_movs.extend([{'data': r['data'], 'totale': r['imponibile'], 'Tipo': 'Incasso'} for r in res_inc.data])
-        if res_man.data: all_movs.extend([{'data': r['data'], 'totale': r['totale'], 'Tipo': 'Costo'} for r in res_man.data])
-        if res_mat.data: all_movs.extend([{'data': r['data'], 'totale': r['imponibile'], 'Tipo': 'Costo'} for r in res_mat.data])
-        if res_amm.data: all_movs.extend([{'data': r['data'], 'totale': r['importo'], 'Tipo': 'Costo'} for r in res_amm.data])
-        
-        if not all_movs:
-            st.info("Nessun dato disponibile per il grafico.")
-        else:
-            df_mov = pd.DataFrame(all_movs)
-            df_mov['data'] = pd.to_datetime(df_mov['data'])
-            df_mov = df_mov.sort_values('data')
-            df_mov['Incassi Cum'] = df_mov.apply(lambda x: x['totale'] if x['Tipo'] == 'Incasso' else 0, axis=1).cumsum()
-            df_mov['Costi Cum'] = df_mov.apply(lambda x: x['totale'] if x['Tipo'] == 'Costo' else 0, axis=1).cumsum()
-            
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(df_mov['data'], df_mov['Incassi Cum'], label='Incassi', color='green', marker='o', linewidth=2)
-            ax.plot(df_mov['data'], df_mov['Costi Cum'], label='Costi', color='red', marker='x', linewidth=2)
-            ax.legend(); ax.grid(True, linestyle='--', alpha=0.6)
-            ax.xaxis.set_major_formatter(mdates.DateFormatter('%d/%m/%Y'))
-            plt.xticks(rotation=45); plt.tight_layout()
-            st.pyplot(fig)
-    except Exception as e: st.error(f"Errore nel grafico: {e}")
 
 def page_utenti():
     torna_alla_home()
@@ -1274,6 +1240,7 @@ def page_avanzamento():
 def page_bilanci():
     torna_alla_home()
     st.title("⚖️ Bilanci per Cantiere")
+    
     with st.expander("🔍 Filtri", expanded=True):
         col1, col2, col3 = st.columns([1, 1, 1])
         data_inizio = col1.date_input("Dal", value=datetime.date.today().replace(month=1, day=1), format="DD/MM/YYYY", key="bil_data_inizio")
@@ -1322,21 +1289,54 @@ def page_bilanci():
         st.info(f"💡 **Ripartizione costi amministrativi:** € {tot_amm:,.2f} totali, di cui € {tot_amm_ripartito:,.2f} ripartiti in base a {tot_ore:,.1f} ore.")
         st.divider()
         
-        st.subheader("📈 Bilancio per Cantiere (grafico)")
-        fig, ax = plt.subplots(figsize=(10, max(3, len(df_bilancio) * 0.5)))
-        bars = ax.barh(df_bilancio['Cantiere'], df_bilancio['Bilancio'], color=['#27AE60' if b >= 0 else '#E74C3C' for b in df_bilancio['Bilancio']])
-        ax.axvline(0, color='black', linewidth=0.8); ax.grid(True, axis='x', linestyle='--', alpha=0.5)
-        for bar, val in zip(bars, df_bilancio['Bilancio']):
-            ax.text(val + (5 if val >= 0 else -5), bar.get_y() + bar.get_height()/2, f"€ {val:,.0f}", va='center', ha='left' if val >= 0 else 'right', fontsize=8)
-        max_v, min_v = max(df_bilancio['Bilancio']), min(df_bilancio['Bilancio']); margine = (max_v - min_v) * 0.15 if (max_v - min_v) > 0 else 100
-        ax.set_xlim(min_v - margine, max_v + margine); plt.tight_layout(); st.pyplot(fig)
+        # --- GRAFICO SPOSTATO QUI ---
+        st.subheader("📈 Andamento Economico nel Periodo Selezionato")
+        try:
+            res_inc_graf = supabase.table("incassi").select("data, imponibile").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+            res_man_graf = supabase.table("costo_manodopera").select("data, totale").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+            res_mat_graf = supabase.table("costo_materiali").select("data, imponibile").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+            res_amm_graf = supabase.table("costo_amministrativo").select("data, importo").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
+            
+            all_movs = []
+            if res_inc_graf.data: all_movs.extend([{'data': r['data'], 'totale': r['imponibile'], 'Tipo': 'Incasso'} for r in res_inc_graf.data])
+            if res_man_graf.data: all_movs.extend([{'data': r['data'], 'totale': r['totale'], 'Tipo': 'Costo'} for r in res_man_graf.data])
+            if res_mat_graf.data: all_movs.extend([{'data': r['data'], 'totale': r['imponibile'], 'Tipo': 'Costo'} for r in res_mat_graf.data])
+            if res_amm_graf.data: all_movs.extend([{'data': r['data'], 'totale': r['importo'], 'Tipo': 'Costo'} for r in res_amm_graf.data])
+            
+            if not all_movs:
+                st.info("Nessun dato disponibile per il grafico.")
+            else:
+                df_mov = pd.DataFrame(all_movs)
+                df_mov['data'] = pd.to_datetime(df_mov['data'])
+                df_mov = df_mov.sort_values('data')
+                df_mov['Incassi Cum'] = df_mov.apply(lambda x: x['totale'] if x['Tipo'] == 'Incasso' else 0, axis=1).cumsum()
+                df_mov['Costi Cum'] = df_mov.apply(lambda x: x['totale'] if x['Tipo'] == 'Costo' else 0, axis=1).cumsum()
+                
+                fig, ax = plt.subplots(figsize=(10, 4))
+                ax.plot(df_mov['data'], df_mov['Incassi Cum'], label='Incassi', color='green', marker='o', linewidth=2)
+                ax.plot(df_mov['data'], df_mov['Costi Cum'], label='Costi', color='red', marker='x', linewidth=2)
+                ax.legend(); ax.grid(True, linestyle='--', alpha=0.6)
+                ax.xaxis.set_major_formatter(mdates.DateFormatter('%d/%m/%Y'))
+                plt.xticks(rotation=45); plt.tight_layout()
+                st.pyplot(fig)
+        except Exception as e: st.error(f"Errore nel grafico: {e}")
+
         st.divider()
+        st.subheader("📈 Bilancio per Cantiere (grafico)")
+        fig2, ax2 = plt.subplots(figsize=(10, max(3, len(df_bilancio) * 0.5)))
+        bars = ax2.barh(df_bilancio['Cantiere'], df_bilancio['Bilancio'], color=['#27AE60' if b >= 0 else '#E74C3C' for b in df_bilancio['Bilancio']])
+        ax2.axvline(0, color='black', linewidth=0.8); ax2.grid(True, axis='x', linestyle='--', alpha=0.5)
+        for bar, val in zip(bars, df_bilancio['Bilancio']):
+            ax2.text(val + (5 if val >= 0 else -5), bar.get_y() + bar.get_height()/2, f"€ {val:,.0f}", va='center', ha='left' if val >= 0 else 'right', fontsize=8)
+        max_v, min_v = max(df_bilancio['Bilancio']), min(df_bilancio['Bilancio']); margine = (max_v - min_v) * 0.15 if (max_v - min_v) > 0 else 100
+        ax2.set_xlim(min_v - margine, max_v + margine); plt.tight_layout(); st.pyplot(fig2)
         
+        st.divider()
         st.subheader("📄 Esporta Bilancio in PDF")
         if st.button("📄 Genera PDF Bilancio", type="primary", key="btn_export_bilanci_pdf"):
             try:
                 img_buffer = io.BytesIO()
-                fig.savefig(img_buffer, format='png', bbox_inches='tight', dpi=150)
+                fig2.savefig(img_buffer, format='png', bbox_inches='tight', dpi=150)
                 img_buffer.seek(0)
                 filename = f"Bilancio_Cantieri_{datetime.date.today()}.pdf"
                 doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
@@ -1363,6 +1363,7 @@ def page_bilanci():
                 
                 img = Image(img_buffer, width=700, height=280)
                 elements.append(img)
+                
                 elements.append(Spacer(1, 12))
                 elements.append(Paragraph(f"<b>Nota:</b> € {tot_amm_ripartito:,.2f} di costi amministrativi ripartiti su {tot_ore:,.1f} ore.", styles['Normal']))
                 
