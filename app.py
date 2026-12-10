@@ -178,7 +178,7 @@ def page_home():
 
         col_btn4, col_btn5, col_btn6 = st.columns(3)
     with col_btn4:
-        if st.button("💸 Pagamenti e Riepilogo", use_container_width=True, key="home_btn_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
+        if st.button("💸 Pagamenti", use_container_width=True, key="home_btn_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
     with col_btn5:
         if st.button("📅 Scadenze", use_container_width=True, key="home_btn_scadenze"): st.session_state.current_page = "Scadenze"; st.rerun()
     with col_btn6:
