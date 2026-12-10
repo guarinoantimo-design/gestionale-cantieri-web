@@ -2190,7 +2190,7 @@ else:
         if st.button("👥 Anagrafiche", use_container_width=True, key="sidebar_anagrafiche"): st.session_state.current_page = "Anagrafiche"; st.rerun()
         if st.button("📉 Inserisci Costi", use_container_width=True, key="sidebar_costi"): st.session_state.current_page = "Costi"; st.rerun()
         if st.button("💰 Registra Incassi", use_container_width=True, key="sidebar_incassi"): st.session_state.current_page = "Incassi"; st.rerun()
-        if st.button("💸 Riepilogo e Pagamenti", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
+        if st.button("💸 Registra Pagamenti", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
         if st.button("📅 Scadenze", use_container_width=True, key="sidebar_scadenze"): st.session_state.current_page = "Scadenze"; st.rerun()
         if st.button("📈 Avanzamento", use_container_width=True, key="sidebar_avanzamento"): st.session_state.current_page = "Avanzamento"; st.rerun()
         if st.button("⚖️ Bilanci di Cantiere", use_container_width=True, key="sidebar_bilanci"): st.session_state.current_page = "Bilanci"; st.rerun()
