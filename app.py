@@ -1959,7 +1959,7 @@ def page_stampe():
 
 def page_riepilogo():
     torna_alla_home()
-    st.title("💸 Pagamenti e Riepilogo")
+    st.title("💸 Pagamenti")
     
     # --- 1. INSERIMENTO PAGAMENTI GENERALI ---
     with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
@@ -2242,7 +2242,7 @@ else:
         if st.button("💰 Incassi", use_container_width=True, key="sidebar_incassi"): st.session_state.current_page = "Incassi"; st.rerun()
         if st.button("📅 Scadenze", use_container_width=True, key="sidebar_scadenze"): st.session_state.current_page = "Scadenze"; st.rerun()
         if st.button("📈 Avanzamento", use_container_width=True, key="sidebar_avanzamento"): st.session_state.current_page = "Avanzamento"; st.rerun()
-        if st.button("💸 Pagamenti e Riepilogo", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
+        if st.button("💸 Pagamenti", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
         if st.button("⚖️ Bilanci", use_container_width=True, key="sidebar_bilanci"): st.session_state.current_page = "Bilanci"; st.rerun()
         if st.button("🖨️ Stampe", use_container_width=True, key="sidebar_stampe"): st.session_state.current_page = "Stampe"; st.rerun()
         if st.session_state.is_admin:
