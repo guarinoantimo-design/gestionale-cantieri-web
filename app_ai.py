@@ -174,7 +174,7 @@ def page_home():
     
     col_btn1, col_btn2, col_btn3 = st.columns(3)
     with col_btn1:
-        if st.button("👥 Anagrafiche", use_container_width=True, key="home_btn_anagrafiche"): st.session_state.current_page = "Anagrafiche"; st.rerun()
+        if st.button("👥 Anagrafica", use_container_width=True, key="home_btn_anagrafica"): st.session_state.current_page = "Anagrafica"; st.rerun()
     with col_btn2:
         if st.button("📉 Inserisci Costi", use_container_width=True, key="home_btn_costi"): st.session_state.current_page = "Costi"; st.rerun()
     with col_btn3:
@@ -194,9 +194,9 @@ def page_home():
     with col_btn8:
         if st.button("🖨️ Stampe", use_container_width=True, key="home_btn_stampe"): st.session_state.current_page = "Stampe"; st.rerun()
 
-def page_anagrafiche():
+def page_anagrafica():
     torna_alla_home()
-    st.title("👥 Anagrafiche Generali")
+    st.title("👥 Anagrafica Generali")
     tab_cantieri, tab_operai, tab_fornitori, tab_categorie = st.tabs(["🏗️ Cantieri", "👷 Operai", "🏢 Fornitori", "📑 Categorie Amministrative"])
     
     with tab_cantieri:
@@ -362,7 +362,7 @@ def page_riepilogo():
                 lista_categorie = [c['nome'] for c in res_cat.data]
                 df_cantieri = get_cantieri()
             except: 
-                st.error("Errore anagrafiche"); return
+                st.error("Errore anagrafica"); return
                 
             opzioni_cantieri = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
 
@@ -1117,7 +1117,7 @@ def page_scadenze():
         res_cat = supabase.table("categorie_amministrative").select("nome").execute()
         lista_categorie = [c['nome'] for c in res_cat.data]
         df_cantieri = get_cantieri()
-    except: st.error("Errore caricamento anagrafiche."); return
+    except: st.error("Errore caricamento anagrafica."); return
 
     opzioni_cantieri = [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
 
@@ -2227,7 +2227,7 @@ else:
         if st.session_state.is_viewer: st.info("Modalità Sola Lettura")
         st.divider()
         if st.button("🏠 Home", use_container_width=True, key="sidebar_home"): st.session_state.current_page = "Home"; st.rerun()
-        if st.button("👥 Anagrafiche", use_container_width=True, key="sidebar_anagrafiche"): st.session_state.current_page = "Anagrafiche"; st.rerun()
+        if st.button("👥 Anagrafica", use_container_width=True, key="sidebar_anagrafica"): st.session_state.current_page = "Anagrafica"; st.rerun()
         if st.button("📉 Inserisci Costi", use_container_width=True, key="sidebar_costi"): st.session_state.current_page = "Costi"; st.rerun()
         if st.button("💰 Registra Incassi", use_container_width=True, key="sidebar_incassi"): st.session_state.current_page = "Incassi"; st.rerun()
         if st.button("💸 Registra Pagamenti", use_container_width=True, key="sidebar_riepilogo"): st.session_state.current_page = "Riepilogo"; st.rerun()
@@ -2242,7 +2242,7 @@ else:
             st.session_state.logged_in = False; st.session_state.is_admin = False; st.session_state.is_viewer = False; st.rerun()
 
     if st.session_state.current_page == "Home": page_home()
-    elif st.session_state.current_page == "Anagrafiche": page_anagrafiche()
+    elif st.session_state.current_page == "Anagrafica": page_anagrafica()
     elif st.session_state.current_page == "Costi": page_costi()
     elif st.session_state.current_page == "Incassi": page_incassi()
     elif st.session_state.current_page == "Riepilogo": page_riepilogo()
