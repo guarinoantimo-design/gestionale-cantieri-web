@@ -420,10 +420,10 @@ def page_riepilogo():
 
     st.divider()
 
-    # MODIFICA 1: Titolo della sezione
     st.subheader("📋 Pagamenti Specifici")
     st.write("Qui vedi i costi con il loro Totale (Imponibile + IVA) per permetterti di saldare l'intera fattura.")
 
+    # --- FILTRI ---
     col_d1, col_d2 = st.columns(2)
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
     data_fine_report = col_d2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="data_fine_report")
@@ -436,37 +436,63 @@ def page_riepilogo():
     filtro_cantiere = col_r1.selectbox("Seleziona Cantiere", opzioni_cantieri, key="filtro_cantiere_report")
     filtro_descrizione = col_r2.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
     
+    # Nuova riga di filtri: Tipologia e Nome
+    col_f1, col_f2 = st.columns(2)
+    filtro_tipologia = col_f1.selectbox("Tipologia Costo", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="filtro_tipologia_report")
+    
+    filtro_specifico = "Tutti"
+    if filtro_tipologia == "Personale":
+        try: lista_op = ["Tutti gli operai"] + get_operai()['nome'].tolist()
+        except: lista_op = ["Tutti gli operai"]
+        filtro_specifico = col_f2.selectbox("Seleziona Operaio", lista_op, key="filtro_operaio_report")
+    elif filtro_tipologia == "Materiale":
+        try: lista_forn = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
+        except: lista_forn = ["Tutti i fornitori"]
+        filtro_specifico = col_f2.selectbox("Seleziona Fornitore", lista_forn, key="filtro_fornitore_report")
+    elif filtro_tipologia == "Amministrativo":
+        try: lista_cat = ["Tutte le categorie"] + [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+        except: lista_cat = ["Tutte le categorie"]
+        filtro_specifico = col_f2.selectbox("Seleziona Categoria", lista_cat, key="filtro_categoria_report")
+
+    # --- CARICAMENTO DATI ---
     costi_list = []
     try:
-        res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-        for r in res.data:
-            if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
-            desc = r['operaio'] + " " + (r['descrizione'] or "")
-            if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
-            costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
-            
-        res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-        for r in res.data:
-            if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
-            if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
-            costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
-    except Exception as e: st.error(f"Errore caricamento costi: {e}")
-
-    if filtro_cantiere == "Tutti i cantieri":
-        try:
-            res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
+        # Personale
+        if filtro_tipologia in ["Tutti", "Personale"]:
+            res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
-                if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
-                costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
-        except Exception as e: pass
-    else:
-        cid_selezionato = int(filtro_cantiere.split(" - ")[0])
-        try:
-            ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
-            quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
-            if quota_amm_cantiere > 0:
-                costi_list.append({"ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)})
-        except Exception as e: st.error(f"Errore calcolo costi amministrativi: {e}")
+                if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
+                if filtro_tipologia == "Personale" and filtro_specifico != "Tutti gli operai" and r['operaio'] != filtro_specifico: continue
+                desc = r['operaio'] + " " + (r['descrizione'] or "")
+                if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
+                costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
+                
+        # Materiale
+        if filtro_tipologia in ["Tutti", "Materiale"]:
+            res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
+            for r in res.data:
+                if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
+                if filtro_tipologia == "Materiale" and filtro_specifico != "Tutti i fornitori" and r['fornitore'] != filtro_specifico: continue
+                if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
+                costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
+                
+        # Amministrativo
+        if filtro_tipologia in ["Tutti", "Amministrativo"]:
+            if filtro_cantiere == "Tutti i cantieri":
+                res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
+                for r in res.data:
+                    if filtro_tipologia == "Amministrativo" and filtro_specifico != "Tutte le categorie" and r['descrizione'] != filtro_specifico: continue
+                    if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
+                    costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
+            else:
+                # Se c'è un cantiere specifico, i costi amministrativi generali non si applicano, mostriamo solo la quota ripartita (se f_tipo è "Tutti" o "Amministrativo")
+                cid_selezionato = int(filtro_cantiere.split(" - ")[0])
+                ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
+                quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
+                if quota_amm_cantiere > 0:
+                    costi_list.append({"ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)})
+                    
+    except Exception as e: st.error(f"Errore caricamento costi: {e}")
 
     if not costi_list: st.info("Nessun costo trovato con i filtri selezionati.")
     else:
@@ -494,16 +520,23 @@ def page_riepilogo():
         st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi c/IVA) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
         
         if not st.session_state.is_viewer:
-            # MODIFICA 2: Titolo Azione Rapida
             with st.expander("⚡ Azione Rapida: Salda i sospesi per questo periodo"):
                 df_da_saldare = df_report[df_report['Saldo'] > 0.01]
                 if df_da_saldare.empty:
                     st.success("Tutti i pagamenti di questo periodo sono già stati saldati!")
                 else:
-                    # MODIFICA 3: Testo "pagamenti" al posto di "fatture"
-                    st.write(f"Ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
+                    # NUOVO: Riepilogo sospesi per beneficiario
+                    beneficiari = df_da_saldare['Rif'].unique()
+                    
+                    if len(beneficiari) == 1:
+                        st.write(f"Per **{beneficiari[0]}** ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
+                    else:
+                        st.write(f"Ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
+                        df_beneficiari = df_da_saldare.groupby('Rif')['Saldo'].agg(['count', 'sum']).reset_index()
+                        df_beneficiari.columns = ['Beneficiario', 'N. Pagamenti', 'Totale Sospeso (€)']
+                        st.dataframe(df_beneficiari.style.format({'Totale Sospeso (€)': '€ {:,.2f}'}), use_container_width=True, hide_index=True)
                         
-                    # MODIFICA 4: Rimosso (Oggi) e aggiunta la data di pagamento per l'immediato
+                    st.divider()
                     tipo_saldo = st.radio("Modalità di Saldo", ["Immediato", "Postdatato (Singola Scadenza)", "Personalizzato (Date e Importi Manuali)"], horizontal=True, key="rapido_tipo_saldo")
                     
                     data_scad_rapida = datetime.date.today()
