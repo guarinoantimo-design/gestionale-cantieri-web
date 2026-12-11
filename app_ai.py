@@ -420,7 +420,8 @@ def page_riepilogo():
 
     st.divider()
 
-    st.subheader("📋 Report Costi e Pagamenti Specifici")
+    # MODIFICA 1: Titolo della sezione
+    st.subheader("📋 Pagamenti Specifici")
     st.write("Qui vedi i costi con il loro Totale (Imponibile + IVA) per permetterti di saldare l'intera fattura.")
 
     col_d1, col_d2 = st.columns(2)
@@ -493,21 +494,27 @@ def page_riepilogo():
         st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi c/IVA) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
         
         if not st.session_state.is_viewer:
-            with st.expander("⚡ Azione Rapida: Salda tutte le fatture in sospeso per questo periodo"):
+            # MODIFICA 2: Titolo Azione Rapida
+            with st.expander("⚡ Azione Rapida: Salda i sospesi per questo periodo"):
                 df_da_saldare = df_report[df_report['Saldo'] > 0.01]
                 if df_da_saldare.empty:
-                    st.success("Tutte le fatture di questo periodo sono già state saldate!")
+                    st.success("Tutti i pagamenti di questo periodo sono già stati saldati!")
                 else:
-                    st.write(f"Ci sono **{len(df_da_saldare)}** fatture in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
-                    
-                    tipo_saldo = st.radio("Modalità di Saldo", ["Immediato (Oggi)", "Postdatato (Singola Scadenza)", "Personalizzato (Date e Importi Manuali)"], horizontal=True, key="rapido_tipo_saldo")
+                    # MODIFICA 3: Testo "pagamenti" al posto di "fatture"
+                    st.write(f"Ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
+                        
+                    # MODIFICA 4: Rimosso (Oggi) e aggiunta la data di pagamento per l'immediato
+                    tipo_saldo = st.radio("Modalità di Saldo", ["Immediato", "Postdatato (Singola Scadenza)", "Personalizzato (Date e Importi Manuali)"], horizontal=True, key="rapido_tipo_saldo")
                     
                     data_scad_rapida = datetime.date.today()
                     tipo_titolo_rapido = "Assegno"
                     scadenze_manuali = []
                     totale_assegnato = 0.0
                     
-                    if tipo_saldo == "Postdatato (Singola Scadenza)":
+                    if tipo_saldo == "Immediato":
+                        data_pag_imm = st.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key="rapido_data_imm")
+                        
+                    elif tipo_saldo == "Postdatato (Singola Scadenza)":
                         col_r1, col_r2 = st.columns(2)
                         data_scad_rapida = col_r1.date_input("Data Scadenza Unica", datetime.date.today() + datetime.timedelta(days=30), key="rapido_data_scad")
                         tipo_titolo_rapido = col_r2.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key="rapido_tipo_titolo")
@@ -534,10 +541,10 @@ def page_riepilogo():
 
                     if st.button("💶 Salda Tutte le Fatture", type="primary", key="rapido_btn_salda"):
                         with st.spinner("Registrazione dei pagamenti in corso..."):
-                            if tipo_saldo == "Immediato (Oggi)":
+                            if tipo_saldo == "Immediato":
                                 for _, r in df_da_saldare.iterrows():
                                     tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
-                                    dati_pag = {"data": datetime.date.today().strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": r['Rif'], "importo": r['Saldo'], "descrizione": "Saldo fattura (Azione Rapida)", "costo_rif_id": r['ID_Unico']}
+                                    dati_pag = {"data": data_pag_imm.strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": r['Rif'], "importo": r['Saldo'], "descrizione": "Saldo fattura (Azione Rapida)", "costo_rif_id": r['ID_Unico']}
                                     if pd.notnull(r['cantiere_id']): dati_pag["cantiere_id"] = int(r['cantiere_id'])
                                     supabase.table("pagamenti").insert(dati_pag).execute()
                                     
@@ -603,7 +610,7 @@ def page_riepilogo():
                                             rimanente_rata -= importo_pagato
                                             if fattura['Saldo'] <= 0.01: pool_fatture.pop(0)
                         
-                        st.success(f"Tutte le {len(df_da_saldare)} fatture sono state saldate con successo!")
+                        st.success(f"Tutti i {len(df_da_saldare)} pagamenti sono stati saldati con successo!")
                         st.rerun()
 
         st.divider()
