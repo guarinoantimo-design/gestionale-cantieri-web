@@ -1182,7 +1182,8 @@ def page_scadenze():
                 col1, col2, col3 = st.columns(3)
                 data_em = col1.date_input("Data Emissione", datetime.date.today(), format="DD/MM/YYYY")
                 data_sc = col2.date_input("Data Scadenza", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
-                tipo_scad = col3.selectbox("Tipo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"])
+                lista_metodi = get_metodi_pagamento()
+                tipo_scad = col3.selectbox("Tipo", lista_metodi)
                 
                 col4, col5 = st.columns(2)
                 cat_benef = col4.selectbox("Categoria Beneficiario", ["Fornitore", "Operaio", "Amministrativo"])
