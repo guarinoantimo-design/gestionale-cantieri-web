@@ -532,9 +532,9 @@ def page_riepilogo():
 
     st.divider()
 
-    # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI ===
+        # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
     if not st.session_state.is_viewer:
-        with st.expander("🔍 Visualizza ed Elimina Pagamenti"):
+        with st.expander("🔍 Visualizza ed Elimina Pagamenti", expanded=True):
             try:
                 res_pag = supabase.table("pagamenti").select("*").order("data", desc=True).execute()
                 df_pag = pd.DataFrame(res_pag.data)
@@ -542,32 +542,75 @@ def page_riepilogo():
                 if df_pag.empty:
                     st.info("Nessun pagamento registrato.")
                 else:
-                    df_pag = df_pag.sort_values('data', ascending=False).reset_index(drop=True)
+                    df_pag['data_obj'] = pd.to_datetime(df_pag['data'])
                     
-                    # Intestazione della tabella
-                    col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
-                    col_h1.markdown("**Data**")
-                    col_h2.markdown("**Tipo**")
-                    col_h3.markdown("**Beneficiario**")
-                    col_h4.markdown("**Descrizione**")
-                    col_h5.markdown("**Importo (€)**")
-                    col_h6.markdown("**Az.**")
-                    st.divider()
+                    # --- FILTRI ---
+                    col_f1, col_f2 = st.columns(2)
+                    data_ini_f = col_f1.date_input("Dal", value=datetime.date.today().replace(month=1, day=1), format="DD/MM/YYYY", key="pagf_data_ini")
+                    data_fin_f = col_f2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="pagf_data_fin")
                     
-                    # Una riga per ogni pagamento, con pulsante di eliminazione
-                    for _, row in df_pag.iterrows():
-                        col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
-                        col_1.write(formatta_data_italiana(row['data']))
-                        col_2.write(str(row['tipo']))
-                        col_3.write(str(row['riferimento']))
-                        col_4.write(str(row['descrizione'] or ""))
-                        col_5.write(f"€ {float(row['importo']):,.2f}")
-                        with col_6:
-                            if st.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
-                                supabase.table("scadenze").delete().eq("pagamento_rif_id", row['id']).execute()
-                                supabase.table("pagamenti").delete().eq("id", row['id']).execute()
-                                st.success(f"Pagamento ID {row['id']} eliminato!")
-                                st.rerun()
+                    col_f3, col_f4, col_f5 = st.columns(3)
+                    tipo_f = col_f3.selectbox("Tipo", ["Tutti", "Operaio", "Fornitore", "Amministrativo"], key="pagf_tipo")
+                    
+                    # Filtro beneficiario dinamico in base al tipo
+                    if tipo_f == "Operaio":
+                        try: lista_benef = ["Tutti"] + get_operai()['nome'].tolist()
+                        except: lista_benef = ["Tutti"]
+                    elif tipo_f == "Fornitore":
+                        try: lista_benef = ["Tutti"] + get_fornitori()['nome'].tolist()
+                        except: lista_benef = ["Tutti"]
+                    elif tipo_f == "Amministrativo":
+                        try: lista_benef = ["Tutti"] + [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                        except: lista_benef = ["Tutti"]
+                    else:
+                        lista_benef = ["Tutti"]
+                    
+                    benef_f = col_f4.selectbox("Beneficiario", lista_benef, key="pagf_benef")
+                    testo_f = col_f5.text_input("Cerca descrizione", placeholder="Es. saldo, assegno...", key="pagf_testo")
+                    
+                    # --- APPLICAZIONE FILTRI ---
+                    df_pag = df_pag[(df_pag['data_obj'].dt.date >= data_ini_f) & (df_pag['data_obj'].dt.date <= data_fin_f)]
+                    
+                    if tipo_f != "Tutti":
+                        df_pag = df_pag[df_pag['tipo'] == tipo_f]
+                    
+                    if benef_f != "Tutti":
+                        df_pag = df_pag[df_pag['riferimento'] == benef_f]
+                    
+                    if testo_f:
+                        df_pag = df_pag[df_pag['descrizione'].fillna("").str.contains(testo_f, case=False, na=False)]
+                    
+                    df_pag = df_pag.sort_values('data_obj', ascending=False).reset_index(drop=True)
+                    
+                    if df_pag.empty:
+                        st.info("Nessun pagamento trovato con i filtri selezionati.")
+                    else:
+                        st.markdown(f"**{len(df_pag)} pagamenti trovati** — Totale filtrato: **€ {df_pag['importo'].sum():,.2f}**")
+                        
+                        # Intestazione della tabella
+                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                        col_h1.markdown("**Data**")
+                        col_h2.markdown("**Tipo**")
+                        col_h3.markdown("**Beneficiario**")
+                        col_h4.markdown("**Descrizione**")
+                        col_h5.markdown("**Importo (€)**")
+                        col_h6.markdown("**Az.**")
+                        st.divider()
+                        
+                        # Una riga per ogni pagamento, con pulsante di eliminazione
+                        for _, row in df_pag.iterrows():
+                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                            col_1.write(formatta_data_italiana(row['data']))
+                            col_2.write(str(row['tipo']))
+                            col_3.write(str(row['riferimento']))
+                            col_4.write(str(row['descrizione'] or ""))
+                            col_5.write(f"€ {float(row['importo']):,.2f}")
+                            with col_6:
+                                if st.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
+                                    supabase.table("scadenze").delete().eq("pagamento_rif_id", row['id']).execute()
+                                    supabase.table("pagamenti").delete().eq("id", row['id']).execute()
+                                    st.success(f"Pagamento ID {row['id']} eliminato!")
+                                    st.rerun()
             except Exception as e:
                 st.error(f"Errore nel recupero dei pagamenti: {e}")
 
