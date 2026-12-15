@@ -108,6 +108,16 @@ def get_fornitori():
     response = supabase.table("fornitori").select("*").execute()
     return pd.DataFrame(response.data)
 
+def get_metodi_pagamento():
+    try:
+        response = supabase.table("metodi_pagamento").select("nome").order("nome").execute()
+        metodi = [r['nome'] for r in response.data]
+        if not metodi:
+            return ["Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"]
+        return metodi
+    except:
+        return ["Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"]
+
 def calcola_quote_amministrative(data_inizio, data_fine, includi_esterne=True):
     res_amm = supabase.table("costo_amministrativo").select("importo").gte("data", str(data_inizio)).lte("data", str(data_fine)).execute()
     tot_amm = sum(float(item['importo'] or 0) for item in res_amm.data)
