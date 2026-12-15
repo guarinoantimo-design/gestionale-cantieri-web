@@ -1645,9 +1645,9 @@ def page_stampe():
     torna_alla_home()
     st.title("🖨️ Stampe e Report Personalizzati")
     
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
         "📄 Costi per Cantiere", "👷 Costi per Operaio", "💸 Pagamenti", 
-        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi"
+        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi", "📑 Estratti Conto"
     ])
     
     try: df_cantieri = get_cantieri()
@@ -2405,6 +2405,134 @@ def page_stampe():
                         except Exception as e: st.error(f"Errore Excel: {e}")
         except Exception as e: 
             st.error(f"Errore nel caricamento dei dati: {e}")
+
+    # --- TAB 8: ESTRATTI CONTO ---
+    with tab8:
+        st.subheader("📑 Estratti Conto")
+        st.write("Visualizza il dettaglio di fatture/costi e pagamenti per singolo soggetto.")
+        
+        with st.container():
+            col_e1, col_e2 = st.columns(2)
+            e_data_ini = col_e1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="ec_data_ini")
+            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="ec_data_fin")
+            
+            tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="ec_tipo")
+            
+            if tipo_entita == "Fornitore":
+                try: lista = get_fornitori()['nome'].tolist()
+                except: lista = []
+            elif tipo_entita == "Operaio":
+                try: lista = get_operai()['nome'].tolist()
+                except: lista = []
+            else:
+                try: lista = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                except: lista = []
+            
+            if not lista:
+                st.warning(f"Nessun {tipo_entita} presente in anagrafica.")
+            else:
+                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista, key="ec_nome_sel")
+                
+                tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
+                df_ec = genera_estratto_conto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
+                
+                if df_ec.empty:
+                    st.info(f"Nessun movimento per {nome_sel} nel periodo selezionato.")
+                else:
+                    tot_costi = df_ec['Costo'].sum()
+                    tot_pag = df_ec['Pagamento'].sum()
+                    saldo_fin = df_ec['Saldo'].iloc[-1]
+                    
+                    st.markdown(f"### Estratto Conto: **{nome_sel}**")
+                    
+                    col_k1, col_k2, col_k3 = st.columns(3)
+                    col_k1.metric("Totale Costi/Fatture", f"€ {tot_costi:,.2f}")
+                    col_k2.metric("Totale Pagamenti", f"€ {tot_pag:,.2f}")
+                    
+                    if saldo_fin > 0.01:
+                        col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                    elif saldo_fin < -0.01:
+                        col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                    else:
+                        col_k3.metric("Saldo", "In pari")
+                    
+                    df_vis = df_ec[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Costo', 'Pagamento', 'Saldo']].copy()
+                    df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi/Fatture (€)', 'Pagamenti (€)', 'Saldo (€)']
+                    
+                    st.dataframe(df_vis.style.format({
+                        'Costi/Fatture (€)': '€ {:,.2f}',
+                        'Pagamenti (€)': '€ {:,.2f}',
+                        'Saldo (€)': '€ {:,.2f}'
+                    }), use_container_width=True)
+                    
+                    st.divider()
+                    
+                    if st.button("📄 Genera PDF Estratto Conto", type="primary", key="ec_pdf_btn"):
+                        try:
+                            filename = f"Estratto_Conto_{nome_sel.replace(' ', '_')}_{datetime.date.today()}.pdf"
+                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                            elements = []
+                            styles = getSampleStyleSheet()
+                            style_cell = ParagraphStyle('cell_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                            style_num = ParagraphStyle('num_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                            
+                            elements.append(Paragraph(f"Estratto Conto: {nome_sel}", styles['Title']))
+                            elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                            elements.append(Spacer(1, 12))
+                            
+                            data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi/Fatture (€)", "Pagamenti (€)", "Saldo (€)"]]
+                            for _, r in df_ec.iterrows():
+                                data_rows.append([
+                                    formatta_data_italiana(r['Data']),
+                                    Paragraph(str(r['Descrizione']), style_cell),
+                                    Paragraph(str(r['Dettaglio'] or ""), style_cell),
+                                    r['Tipo'],
+                                    Paragraph(f"{r['Costo']:,.2f}", style_num),
+                                    Paragraph(f"{r['Pagamento']:,.2f}", style_num),
+                                    Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                ])
+                            
+                            data_rows.append(["", "", "", "TOTALI", f"€ {tot_costi:,.2f}", f"€ {tot_pag:,.2f}", f"€ {saldo_fin:,.2f}"])
+                            
+                            t = Table(data_rows, colWidths=[55, 130, 120, 70, 75, 75, 75], repeatRows=1)
+                            style_cmds = [
+                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                ('FONTSIZE', (0, 0), (-1, 0), 7),
+                                ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")),
+                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                                ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                                ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
+                            ]
+                            
+                            for i, (_, r) in enumerate(df_ec.iterrows(), start=1):
+                                if r['Saldo'] > 0.01:
+                                    style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#FADBD8")))
+                                elif r['Saldo'] < -0.01:
+                                    style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#D5F4E6")))
+                            
+                            t.setStyle(TableStyle(style_cmds))
+                            elements.append(t)
+                            
+                            elements.append(Spacer(1, 12))
+                            
+                            if saldo_fin > 0.01:
+                                nota = f"<b>Saldo finale: DA PAGARE € {saldo_fin:,.2f}</b>"
+                            elif saldo_fin < -0.01:
+                                nota = f"<b>Saldo finale: A CREDITO € {abs(saldo_fin):,.2f}</b>"
+                            else:
+                                nota = "<b>Saldo finale: CONTO IN PARI</b>"
+                            elements.append(Paragraph(nota, styles['Normal']))
+                            
+                            doc.build(elements)
+                            st.success(f"PDF generato: {filename}")
+                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf")
+                        except Exception as e:
+                            st.error(f"Errore PDF: {e}")
+
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
