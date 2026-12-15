@@ -2420,7 +2420,7 @@ def page_stampe():
         except Exception as e: 
             st.error(f"Errore nel caricamento dei dati: {e}")
 
-    # --- TAB 8: ESTRATTI CONTO ---
+       # --- TAB 8: ESTRATTI CONTO ---
     with tab8:
         st.subheader("📑 Estratti Conto")
         st.write("Visualizza il dettaglio di fatture/costi e pagamenti per singolo soggetto.")
@@ -2478,6 +2478,11 @@ def page_stampe():
                         'Pagamenti (€)': '€ {:,.2f}',
                         'Saldo (€)': '€ {:,.2f}'
                     }), use_container_width=True)
+                    
+                    # --- NOTA INFORMATIVA SUI PAGAMENTI GENERICI ---
+                    tot_generici_ec = df_ec.attrs.get('tot_generici', 0.0)
+                    if tot_generici_ec > 0:
+                        st.caption(f"ℹ️ Attenzione: nel periodo ci sono anche **€ {tot_generici_ec:,.2f}** di pagamenti generici (acconti non collegati a fatture specifiche). Questi NON sono inclusi nel saldo delle fatture.")
                     
                     st.divider()
                     
