@@ -204,10 +204,12 @@ def page_home():
     with col_btn8:
         if st.button("🖨️ Stampe", use_container_width=True, key="home_btn_stampe"): st.session_state.current_page = "Stampe"; st.rerun()
 
-def page_anagrafica():
+def page_anagrafiche():
     torna_alla_home()
-    st.title("👥 Anagrafica Generali")
-    tab_cantieri, tab_operai, tab_fornitori, tab_categorie = st.tabs(["🏗️ Cantieri", "👷 Operai", "🏢 Fornitori", "📑 Categorie Amministrative"])
+    st.title("👥 Anagrafiche Generali")
+    tab_cantieri, tab_operai, tab_fornitori, tab_categorie, tab_metodi = st.tabs([
+        "🏗️ Cantieri", "👷 Operai", "🏢 Fornitori", "📑 Categorie Amministrative", "💳 Metodi Pagamento"
+    ])
     
     with tab_cantieri:
         st.subheader("📋 Gestione Cantieri")
@@ -357,6 +359,49 @@ def page_anagrafica():
                     if st.form_submit_button("Rinomina"): supabase.table("categorie_amministrative").update({"nome": new_nome}).eq("nome", cat_sel).execute(); st.rerun()
             with col2:
                 if st.button("Elimina Categoria", type="primary", key="btn_elimina_categoria"): supabase.table("categorie_amministrative").delete().eq("nome", cat_sel).execute(); st.rerun()
+
+    # --- NUOVA TAB: METODI DI PAGAMENTO ---
+    with tab_metodi:
+        st.subheader("💳 Metodi di Pagamento")
+        st.write("Gestisci i tipi di pagamento (Assegni, Ri.Ba., Bonifici, ecc.) che appariranno nelle scadenze e nei pagamenti postdatati.")
+        
+        if not st.session_state.is_viewer:
+            with st.expander("➕ Nuovo Metodo di Pagamento"):
+                with st.form("nuovo_metodo", clear_on_submit=True):
+                    nome_met = st.text_input("Nome Metodo (es. Assegno, Ri.Ba., Bonifico)")
+                    if st.form_submit_button("Salva Metodo"):
+                        if nome_met:
+                            try: 
+                                supabase.table("metodi_pagamento").insert({"nome": nome_met}).execute()
+                                st.success("Metodo aggiunto!")
+                            except: 
+                                st.error("Questo metodo esiste già.")
+                            st.rerun()
+        
+        try:
+            res = supabase.table("metodi_pagamento").select("*").order("nome").execute()
+            df_met = pd.DataFrame(res.data)
+        except: df_met = pd.DataFrame()
+        
+        if not df_met.empty:
+            st.dataframe(df_met.rename(columns={'id': 'ID', 'nome': 'Nome Metodo'}), use_container_width=True)
+            
+            if not st.session_state.is_viewer:
+                st.subheader("Gestisci Metodo")
+                met_sel = st.selectbox("Seleziona Metodo", df_met['nome'].tolist(), key="sel_metodo")
+                col1, col2 = st.columns(2)
+                with col1:
+                    with st.form("modifica_metodo"):
+                        new_nome = st.text_input("Nuovo Nome", value=met_sel)
+                        if st.form_submit_button("Rinomina"):
+                            supabase.table("metodi_pagamento").update({"nome": new_nome}).eq("nome", met_sel).execute()
+                            st.success("Metodo rinominato!"); st.rerun()
+                with col2:
+                    if st.button("Elimina Metodo", type="primary", key="btn_elimina_metodo"):
+                        supabase.table("metodi_pagamento").delete().eq("nome", met_sel).execute()
+                        st.success("Metodo eliminato!"); st.rerun()
+        else:
+            st.info("Nessun metodo di pagamento in anagrafica.")
 
 def page_riepilogo():
     torna_alla_home()
