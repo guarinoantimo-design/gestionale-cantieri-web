@@ -1645,7 +1645,7 @@ def page_stampe():
     torna_alla_home()
     st.title("🖨️ Stampe e Report Personalizzati")
     
-        tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
         "📄 Costi per Cantiere", "👷 Costi per Operaio", "💸 Pagamenti", 
         "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi", "📑 Estratti Conto"
     ])
@@ -2173,7 +2173,7 @@ def page_stampe():
             sc_data_fin = col_sc2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sc_data_fin")
             col_sc3, col_sc4 = st.columns(2)
             sc_stato = col_sc3.selectbox("Stato Scadenza", ["Tutti", "Da Pagare", "Pagato"], key="sc_stato_sel")
-            sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti", "Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"], key="sc_tipo_sel")
+            sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti"] + get_metodi_pagamento(), key="sc_tipo_sel")
             
             col_btn1, col_btn2 = st.columns(2)
             btn_pdf_scad = col_btn1.button("📅 Genera PDF Scadenze", type="primary", use_container_width=True)
@@ -2232,7 +2232,7 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
-            # --- TAB 7: REGISTRO GENERALE COSTI ---
+    # --- TAB 7: REGISTRO GENERALE COSTI ---
     with tab7:
         st.subheader("Registro Generale dei Costi")
         st.write("Visualizza tutti i costi distinguendo Cantiere, Tipologia, Data, IVA e Stato di Pagamento (con scorporo proporzionale di Imponibile e IVA).")
@@ -2246,20 +2246,18 @@ def page_stampe():
             c_cantiere = col_c3.selectbox("Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="c_cant_sel")
             c_tipologia = col_c4.selectbox("Tipologia", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="c_tipo_sel")
             
-            # Il filtro Fornitore ha senso solo se stiamo guardando i materiali o tutti i costi
             if c_tipologia in ["Tutti", "Materiale"]:
                 try: lista_fornitori = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
                 except: lista_fornitori = ["Tutti i fornitori"]
                 c_fornitore = col_c5.selectbox("Fornitore", lista_fornitori, key="c_forn_sel")
             else:
                 c_fornitore = "Tutti i fornitori"
-                col_c5.info("Filtro Fornitore non attivo per questa tipologia.")
+                col_c5.info("Filtro Fornitore non attivo.")
 
             c_stato_pag = col_c6.selectbox("Stato Pagamento", ["Tutti", "Da Pagare", "Parziale", "Pagato"], key="c_stato_sel")
             
         try:
             costi_list = []
-            # Fetch Personale
             if c_tipologia in ["Tutti", "Personale"]:
                 q_man = supabase.table("costo_manodopera").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 if c_cantiere[1] != 0: q_man = q_man.eq("cantiere_id", c_cantiere[1])
@@ -2268,7 +2266,6 @@ def page_stampe():
                     tot = float(r['totale'])
                     costi_list.append({"ID_Unico": f"M-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
             
-            # Fetch Materiali
             if c_tipologia in ["Tutti", "Materiale"]:
                 q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 if c_cantiere[1] != 0: q_mat = q_mat.eq("cantiere_id", c_cantiere[1])
@@ -2280,7 +2277,6 @@ def page_stampe():
                     importo_iva = imp * (aliquota / 100)
                     costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Materiale", "Descrizione": r['fornitore'], "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva})
             
-            # Fetch Amministrativo
             if c_tipologia in ["Tutti", "Amministrativo"]:
                 q_amm = supabase.table("costo_amministrativo").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 res_amm = q_amm.execute()
@@ -2294,14 +2290,12 @@ def page_stampe():
             else:
                 df_costi = pd.DataFrame(costi_list)
                 
-                # Fetch pagamenti specifici
                 res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
                 df_pag_rif = pd.DataFrame(res_pag_rif.data)
                 pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict() if not df_pag_rif.empty else {}
 
                 df_costi['Pagato'] = df_costi['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
                 
-                # Logica di scorporo Imponibile e IVA
                 def calcola_scorporo(row):
                     tot = row['Totale']; pag = row['Pagato']; imp = row['Imponibile']; iva = row['IVA']
                     if tot <= 0: return pd.Series({'Pag_Imp': 0, 'Pag_IVA': 0, 'Saldo_Imp': imp, 'Saldo_IVA': iva, 'Saldo_Tot': 0})
@@ -2326,7 +2320,6 @@ def page_stampe():
                 else:
                     df_costi = df_costi.sort_values(by="Data", ascending=False)
                     
-                    # Visualizzazione Web (Anteprima)
                     df_web = df_costi.copy()
                     df_web['Data'] = df_web['Data'].apply(formatta_data_italiana)
                     df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
@@ -2340,7 +2333,6 @@ def page_stampe():
                     st.dataframe(df_web, use_container_width=True)
                     
                     st.divider()
-                    # Pulsanti di esportazione spostati SOTTO la tabella
                     col_btn1, col_btn2 = st.columns(2)
                     btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
                     btn_excel_costi = col_btn2.button("📊 Genera Excel Registro Costi", type="secondary", use_container_width=True)
