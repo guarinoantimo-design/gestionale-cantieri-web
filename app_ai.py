@@ -2298,7 +2298,7 @@ else:
             st.session_state.logged_in = False; st.session_state.is_admin = False; st.session_state.is_viewer = False; st.rerun()
 
     if st.session_state.current_page == "Home": page_home()
-    elif st.session_state.current_page == "Anagrafica": page_anagrafica()
+    elif st.session_state.current_page == "Anagrafica": page_anagrafiche()
     elif st.session_state.current_page == "Costi": page_costi()
     elif st.session_state.current_page == "Incassi": page_incassi()
     elif st.session_state.current_page == "Riepilogo": page_riepilogo()
