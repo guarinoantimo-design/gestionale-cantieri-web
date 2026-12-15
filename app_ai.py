@@ -2160,8 +2160,8 @@ def page_stampe():
 
         # --- TAB 8: SOTTOCONTI ---
     with tab8:
-        st.subheader("📑 Sottoconti (Mastri)")
-        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori.")
+        st.subheader("📑 Sottoconti (Mastri) / Estratti Conto")
+        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Seleziona **TUTTI** per ottenere solo il riepilogo Dare/Avere/Saldo per soggetto.")
         
         with st.container():
             col_e1, col_e2 = st.columns(2)
@@ -2169,8 +2169,6 @@ def page_stampe():
             e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sott_data_fin")
             
             tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="sott_tipo")
-            
-            # ... (resto del codice invariato) ...
             
             if tipo_entita == "Fornitore":
                 try: lista = get_fornitori()['nome'].tolist()
@@ -2185,88 +2183,202 @@ def page_stampe():
             if not lista:
                 st.warning(f"Nessun {tipo_entita} presente in anagrafica.")
             else:
-                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista, key="sott_nome_sel")
+                # Aggiungo l'opzione TUTTI come prima voce
+                lista_con_tutti = ["TUTTI"] + lista
+                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista_con_tutti, key="sott_nome_sel")
                 
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
-                df_sc = genera_sottoconto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
+                col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
-                if df_sc.empty:
-                    st.info(f"Nessun movimento per {nome_sel} nel periodo selezionato.")
-                else:
-                    tot_dare = df_sc['Dare'].sum()
-                    tot_avere = df_sc['Avere'].sum()
-                    saldo_fin = df_sc['Saldo'].iloc[-1]
+                # ============================================================
+                # RAMO "TUTTI": riepilogo Dare / Avere / Saldo per soggetto
+                # ============================================================
+                if nome_sel == "TUTTI":
+                    riepilogo = []
+                    with st.spinner(f"Calcolo riepilogo per tutti i soggetti ({len(lista)})..."):
+                        for nome in lista:
+                            try:
+                                df_sc_tmp = genera_sottoconto(tipo_interno, nome, e_data_ini, e_data_fin)
+                            except Exception:
+                                continue
+                            if df_sc_tmp is None or df_sc_tmp.empty:
+                                continue
+                            dare = float(df_sc_tmp['Dare'].sum())
+                            avere = float(df_sc_tmp['Avere'].sum())
+                            if abs(dare) < 0.01 and abs(avere) < 0.01:
+                                continue
+                            riepilogo.append({
+                                col_label: nome,
+                                "Dare": dare,
+                                "Avere": avere,
+                                "Saldo": dare - avere
+                            })
                     
-                    st.markdown(f"### Sottoconto: **{nome_sel}**")
-                    
-                    col_k1, col_k2, col_k3 = st.columns(3)
-                    col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
-                    col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
-                    
-                    if saldo_fin > 0.01:
-                        col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
-                    elif saldo_fin < -0.01:
-                        col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                    if not riepilogo:
+                        st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
                     else:
-                        col_k3.metric("Saldo", "In pari")
+                        df_rie = pd.DataFrame(riepilogo).sort_values(by="Saldo", ascending=False).reset_index(drop=True)
+                        tot_dare = df_rie['Dare'].sum()
+                        tot_avere = df_rie['Avere'].sum()
+                        tot_saldo = df_rie['Saldo'].sum()
+                        
+                        st.markdown(f"### Riepilogo {tipo_entita}")
+                        
+                        col_k1, col_k2, col_k3 = st.columns(3)
+                        col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                        col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                        if tot_saldo > 0.01:
+                            col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                        elif tot_saldo < -0.01:
+                            col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                        else:
+                            col_k3.metric("Saldo", "In pari")
+                        
+                        df_vis = df_rie.copy()
+                        df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                        st.dataframe(df_vis.style.format({
+                            'Dare (€)': '€ {:,.2f}',
+                            'Avere (€)': '€ {:,.2f}',
+                            'Saldo (€)': '€ {:,.2f}'
+                        }), use_container_width=True)
+                        
+                        st.divider()
+                        
+                        if st.button("📄 Genera PDF Riepilogo", type="primary", key="sott_pdf_tutti_btn"):
+                            try:
+                                filename = f"Riepilogo_{tipo_entita.replace(' ', '_')}_{datetime.date.today()}.pdf"
+                                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                                elements = []
+                                styles = getSampleStyleSheet()
+                                style_cell = ParagraphStyle('cell_t', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                                style_num = ParagraphStyle('num_t', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
+                                
+                                elements.append(Paragraph(f"Riepilogo {tipo_entita}", styles['Title']))
+                                elements.append(Paragraph(f"Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                elements.append(Spacer(1, 12))
+                                
+                                data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                for _, r in df_rie.iterrows():
+                                    data_rows.append([
+                                        Paragraph(str(r[col_label]), style_cell),
+                                        Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                        Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                        Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                    ])
+                                data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                
+                                t = Table(data_rows, colWidths=[250, 100, 100, 100], repeatRows=1)
+                                style_cmds = [
+                                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                    ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                    ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                    ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                    ('FONTSIZE', (0, 0), (-1, 0), 9),
+                                    ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                                    ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                                    ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")),
+                                ]
+                                # Evidenzia saldo positivo (da pagare) in rosso, negativo (credito) in verde
+                                for i, (_, r) in enumerate(df_rie.iterrows(), start=1):
+                                    if r['Saldo'] > 0.01:
+                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#FADBD8")))
+                                    elif r['Saldo'] < -0.01:
+                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#D5F4E6")))
+                                
+                                t.setStyle(TableStyle(style_cmds))
+                                elements.append(t)
+                                
+                                doc.build(elements)
+                                st.success(f"PDF generato: {filename}")
+                                with open(filename, "rb") as f:
+                                    st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf", key="dl_sott_tutti")
+                            except Exception as e:
+                                st.error(f"Errore PDF: {e}")
+                
+                # ============================================================
+                # RAMO SINGOLO SOGGETTO: comportamento invariato
+                # ============================================================
+                else:
+                    df_sc = genera_sottoconto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
                     
-                    df_vis = df_sc[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Dare', 'Avere', 'Saldo']].copy()
-                    df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi (€)', 'Pagamenti (€)', 'Saldo (€)']
-                    
-                    st.dataframe(df_vis.style.format({
-                        'Costi (€)': '€ {:,.2f}',
-                        'Pagamenti (€)': '€ {:,.2f}',
-                        'Saldo (€)': '€ {:,.2f}'
-                    }), use_container_width=True)
-                    
-                    st.divider()
-                    
-                    if st.button("📄 Genera PDF Sottoconto", type="primary", key="sott_pdf_btn"):
-                        try:
-                            filename = f"Sottoconto_{nome_sel.replace(' ', '_')}_{datetime.date.today()}.pdf"
-                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                            elements = []
-                            styles = getSampleStyleSheet()
-                            style_cell = ParagraphStyle('cell_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
-                            style_num = ParagraphStyle('num_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
-                            
-                            elements.append(Paragraph(f"Sottoconto: {nome_sel}", styles['Title']))
-                            elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
-                            elements.append(Spacer(1, 12))
-                            
-                            data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi (€)", "Pagamenti (€)", "Saldo (€)"]]
-                            for _, r in df_sc.iterrows():
-                                data_rows.append([
-                                    formatta_data_italiana(r['Data']), Paragraph(str(r['Descrizione']), style_cell), Paragraph(str(r['Dettaglio'] or ""), style_cell), r['Tipo'], Paragraph(f"{r['Dare']:,.2f}", style_num), Paragraph(f"{r['Avere']:,.2f}", style_num), Paragraph(f"{r['Saldo']:,.2f}", style_num)
-                                ])
-                            
-                            data_rows.append(["", "", "", "TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {saldo_fin:,.2f}"])
-                            
-                            t = Table(data_rows, colWidths=[55, 130, 120, 70, 75, 75, 75], repeatRows=1)
-                            style_cmds = [
-                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
-                            ]
-                            
-                            for i, (_, r) in enumerate(df_sc.iterrows(), start=1):
-                                if r['Saldo'] > 0.01:
-                                    style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#FADBD8")))
-                                elif r['Saldo'] < -0.01:
-                                    style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#D5F4E6")))
-                            
-                            t.setStyle(TableStyle(style_cmds))
-                            elements.append(t)
-                            elements.append(Spacer(1, 12))
-                            
-                            if saldo_fin > 0.01: nota = f"<b>Saldo finale: DA PAGARE € {saldo_fin:,.2f}</b>"
-                            elif saldo_fin < -0.01: nota = f"<b>Saldo finale: A CREDITO € {abs(saldo_fin):,.2f}</b>"
-                            else: nota = "<b>Saldo finale: CONTO IN PARI</b>"
-                            elements.append(Paragraph(nota, styles['Normal']))
-                            
-                            doc.build(elements)
-                            st.success(f"PDF generato: {filename}")
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf")
-                        except Exception as e:
-                            st.error(f"Errore PDF: {e}")
+                    if df_sc.empty:
+                        st.info(f"Nessun movimento per {nome_sel} nel periodo selezionato.")
+                    else:
+                        tot_dare = df_sc['Dare'].sum()
+                        tot_avere = df_sc['Avere'].sum()
+                        saldo_fin = df_sc['Saldo'].iloc[-1]
+                        
+                        st.markdown(f"### Sottoconto: **{nome_sel}**")
+                        
+                        col_k1, col_k2, col_k3 = st.columns(3)
+                        col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                        col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                        
+                        if saldo_fin > 0.01:
+                            col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                        elif saldo_fin < -0.01:
+                            col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                        else:
+                            col_k3.metric("Saldo", "In pari")
+                        
+                        df_vis = df_sc[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Dare', 'Avere', 'Saldo']].copy()
+                        df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi (€)', 'Pagamenti (€)', 'Saldo (€)']
+                        
+                        st.dataframe(df_vis.style.format({
+                            'Costi (€)': '€ {:,.2f}',
+                            'Pagamenti (€)': '€ {:,.2f}',
+                            'Saldo (€)': '€ {:,.2f}'
+                        }), use_container_width=True)
+                        
+                        st.divider()
+                        
+                        if st.button("📄 Genera PDF Sottoconto", type="primary", key="sott_pdf_btn"):
+                            try:
+                                filename = f"Sottoconto_{nome_sel.replace(' ', '_')}_{datetime.date.today()}.pdf"
+                                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                                elements = []
+                                styles = getSampleStyleSheet()
+                                style_cell = ParagraphStyle('cell_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                                style_num = ParagraphStyle('num_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                                
+                                elements.append(Paragraph(f"Sottoconto: {nome_sel}", styles['Title']))
+                                elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                elements.append(Spacer(1, 12))
+                                
+                                data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi (€)", "Pagamenti (€)", "Saldo (€)"]]
+                                for _, r in df_sc.iterrows():
+                                    data_rows.append([
+                                        formatta_data_italiana(r['Data']), Paragraph(str(r['Descrizione']), style_cell), Paragraph(str(r['Dettaglio'] or ""), style_cell), r['Tipo'], Paragraph(f"{r['Dare']:,.2f}", style_num), Paragraph(f"{r['Avere']:,.2f}", style_num), Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                    ])
+                                
+                                data_rows.append(["", "", "", "TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {saldo_fin:,.2f}"])
+                                
+                                t = Table(data_rows, colWidths=[55, 130, 120, 70, 75, 75, 75], repeatRows=1)
+                                style_cmds = [
+                                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
+                                ]
+                                
+                                for i, (_, r) in enumerate(df_sc.iterrows(), start=1):
+                                    if r['Saldo'] > 0.01:
+                                        style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#FADBD8")))
+                                    elif r['Saldo'] < -0.01:
+                                        style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#D5F4E6")))
+                                
+                                t.setStyle(TableStyle(style_cmds))
+                                elements.append(t)
+                                elements.append(Spacer(1, 12))
+                                
+                                if saldo_fin > 0.01: nota = f"<b>Saldo finale: DA PAGARE € {saldo_fin:,.2f}</b>"
+                                elif saldo_fin < -0.01: nota = f"<b>Saldo finale: A CREDITO € {abs(saldo_fin):,.2f}</b>"
+                                else: nota = "<b>Saldo finale: CONTO IN PARI</b>"
+                                elements.append(Paragraph(nota, styles['Normal']))
+                                
+                                doc.build(elements)
+                                st.success(f"PDF generato: {filename}")
+                                with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf")
+                            except Exception as e:
+                                st.error(f"Errore PDF: {e}")
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
