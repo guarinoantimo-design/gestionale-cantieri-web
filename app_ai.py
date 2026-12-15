@@ -745,7 +745,7 @@ def page_riepilogo():
                 p_tipo_scad = "Assegno"
                 if p_data > datetime.date.today():
                     st.info(f"📅 La data inserita ({p_data.strftime('%d/%m/%Y')}) è nel futuro. Verrà creata una scadenza in 'Scadenze'.")
-                    p_tipo_scad = st.selectbox("Tipo Titolo Emesso", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key=f"p_tipo_{id_unico}")
+                    p_tipo_scad = st.selectbox("Tipo Titolo Emesso", get_metodi_pagamento(), key=f"p_tipo_{id_unico}")
                 
                 with st.form(f"form_paga_{id_unico}"):
                     col_imp, col_desc = st.columns(2)
