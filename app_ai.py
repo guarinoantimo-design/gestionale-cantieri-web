@@ -407,49 +407,105 @@ def page_riepilogo():
     torna_alla_home()
     st.title("💸 Pagamenti e Riepilogo")
     
+    # === SEZIONE 1: REGISTRA NUOVO PAGAMENTO (In alto, visibile) ===
     if not st.session_state.is_viewer:
-        with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
-            st.write("Usa questo modulo per acconti o pagamenti che non puoi associare a una fattura specifica.")
-            try:
-                df_operai = get_operai()
-                df_fornitori = get_fornitori()
-                res_cat = supabase.table("categorie_amministrative").select("nome").execute()
-                lista_categorie = [c['nome'] for c in res_cat.data]
-                df_cantieri = get_cantieri()
-            except: 
-                st.error("Errore anagrafica"); return
-                
-            opzioni_cantieri = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
-
-            with st.form("form_pag_generico"):
+        st.subheader("➕ Registra Nuovo Pagamento")
+        st.write("Scegli il tipo di costo a cui imputare il pagamento, poi inserisci i dettagli.")
+        
+        tipo_pagamento = st.radio(
+            "A quale tipo di costo verrà imputato?",
+            ["👷 Personale", "🏢 Fornitori", "📑 Amministrativo"],
+            horizontal=True, key="tipo_pagamento_top"
+        )
+        
+        if tipo_pagamento == "👷 Personale":
+            with st.form("form_pag_top_operaio", clear_on_submit=True):
                 col1, col2, col3 = st.columns(3)
-                g_data = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
-                g_tipo = col2.selectbox("Categoria", ["Operaio", "Fornitore", "Amministrativo"])
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
                 
-                if g_tipo == "Operaio": g_lista = df_operai['nome'].tolist()
-                elif g_tipo == "Fornitore": g_lista = df_fornitori['nome'].tolist()
-                else: g_lista = lista_categorie
+                try: lista_op = get_operai()['nome'].tolist()
+                except: lista_op = []
+                operaio_sel = col2.selectbox("Operaio", lista_op if lista_op else ["Nessuno"])
                 
-                g_rif = col3.selectbox("Beneficiario", g_lista if g_lista else ["Nessuno"])
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
                 
-                col4, col5 = st.columns(2)
-                g_cantiere = col4.selectbox("Cantiere (opzionale)", opzioni_cantieri, format_func=lambda x: x[0])
-                g_importo = col5.number_input("Importo (€)", min_value=0.01, step=10.0)
-                g_desc = st.text_input("Descrizione / Metodo")
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo...")
                 
-                if st.form_submit_button("Salva Pagamento Generale"):
-                    if g_rif != "Nessuno" and g_importo > 0:
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if operaio_sel != "Nessuno" and importo > 0:
                         dati_pag = {
-                            "data": g_data.strftime('%Y-%m-%d'), 
-                            "tipo": g_tipo, 
-                            "riferimento": g_rif, 
-                            "importo": g_importo, 
-                            "descrizione": g_desc or "Pagamento Generale"
+                            "data": data_p.strftime('%Y-%m-%d'),
+                            "tipo": "Operaio",
+                            "riferimento": operaio_sel,
+                            "importo": importo,
+                            "descrizione": descrizione or "Pagamento Generale"
                         }
-                        if g_cantiere[1] != 0: dati_pag["cantiere_id"] = g_cantiere[1]
                         supabase.table("pagamenti").insert(dati_pag).execute()
-                        st.success("Pagamento registrato!"); st.rerun()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {operaio_sel}!")
+                        st.rerun()
+                    else:
+                        st.error("Seleziona un operaio e inserisci un importo valido.")
+        
+        elif tipo_pagamento == "🏢 Fornitori":
+            with st.form("form_pag_top_fornitore", clear_on_submit=True):
+                col1, col2, col3 = st.columns(3)
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+                
+                try: lista_forn = get_fornitori()['nome'].tolist()
+                except: lista_forn = []
+                fornitore_sel = col2.selectbox("Fornitore", lista_forn if lista_forn else ["Nessuno"])
+                
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
+                
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo fattura...")
+                
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if fornitore_sel != "Nessuno" and importo > 0:
+                        dati_pag = {
+                            "data": data_p.strftime('%Y-%m-%d'),
+                            "tipo": "Fornitore",
+                            "riferimento": fornitore_sel,
+                            "importo": importo,
+                            "descrizione": descrizione or "Pagamento Generale"
+                        }
+                        supabase.table("pagamenti").insert(dati_pag).execute()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {fornitore_sel}!")
+                        st.rerun()
+                    else:
+                        st.error("Seleziona un fornitore e inserisci un importo valido.")
+        
+        else:  # Amministrativo
+            with st.form("form_pag_top_amministrativo", clear_on_submit=True):
+                col1, col2, col3 = st.columns(3)
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+                
+                try: lista_cat = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                except: lista_cat = []
+                categoria_sel = col2.selectbox("Categoria", lista_cat if lista_cat else ["Nessuna"])
+                
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
+                
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo...")
+                
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if categoria_sel != "Nessuna" and importo > 0:
+                        dati_pag = {
+                            "data": data_p.strftime('%Y-%m-%d'),
+                            "tipo": "Amministrativo",
+                            "riferimento": categoria_sel,
+                            "importo": importo,
+                            "descrizione": descrizione or "Pagamento Generale"
+                        }
+                        supabase.table("pagamenti").insert(dati_pag).execute()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {categoria_sel}!")
+                        st.rerun()
+                    else:
+                        st.error("Seleziona una categoria e inserisci un importo valido.")
 
+    st.divider()
+
+    # === SEZIONE 2: VISUALIZZA PAGAMENTI GENERALI ===
+    if not st.session_state.is_viewer:
         with st.expander("🔍 Visualizza ed Elimina Pagamenti Generali (Acconti / Slegati da Fatture)"):
             st.write("Qui puoi vedere e cancellare i pagamenti che non sono collegati a una specifica fattura.")
             try:
@@ -475,10 +531,10 @@ def page_riepilogo():
 
     st.divider()
 
+    # === SEZIONE 3: PAGAMENTI SPECIFICI (nessuna modifica) ===
     st.subheader("📋 Pagamenti Specifici")
     st.write("Qui vedi i costi con il loro Totale (Imponibile + IVA) per permetterti di saldare l'intera fattura.")
 
-    # --- FILTRI ---
     col_d1, col_d2 = st.columns(2)
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
     data_fine_report = col_d2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="data_fine_report")
@@ -491,7 +547,6 @@ def page_riepilogo():
     filtro_cantiere = col_r1.selectbox("Seleziona Cantiere", opzioni_cantieri, key="filtro_cantiere_report")
     filtro_descrizione = col_r2.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
     
-    # Nuova riga di filtri: Tipologia e Nome
     col_f1, col_f2 = st.columns(2)
     filtro_tipologia = col_f1.selectbox("Tipologia Costo", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="filtro_tipologia_report")
     
@@ -509,10 +564,8 @@ def page_riepilogo():
         except: lista_cat = ["Tutte le categorie"]
         filtro_specifico = col_f2.selectbox("Seleziona Categoria", lista_cat, key="filtro_categoria_report")
 
-    # --- CARICAMENTO DATI ---
     costi_list = []
     try:
-        # Personale
         if filtro_tipologia in ["Tutti", "Personale"]:
             res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
@@ -522,7 +575,6 @@ def page_riepilogo():
                 if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
                 costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
                 
-        # Materiale
         if filtro_tipologia in ["Tutti", "Materiale"]:
             res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
@@ -531,7 +583,6 @@ def page_riepilogo():
                 if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
                 costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
                 
-        # Amministrativo
         if filtro_tipologia in ["Tutti", "Amministrativo"]:
             if filtro_cantiere == "Tutti i cantieri":
                 res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
@@ -540,7 +591,6 @@ def page_riepilogo():
                     if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
                     costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
             else:
-                # Se c'è un cantiere specifico, i costi amministrativi generali non si applicano, mostriamo solo la quota ripartita (se f_tipo è "Tutti" o "Amministrativo")
                 cid_selezionato = int(filtro_cantiere.split(" - ")[0])
                 ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
                 quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
@@ -580,7 +630,6 @@ def page_riepilogo():
                 if df_da_saldare.empty:
                     st.success("Tutti i pagamenti di questo periodo sono già stati saldati!")
                 else:
-                    # NUOVO: Riepilogo sospesi per beneficiario
                     beneficiari = df_da_saldare['Rif'].unique()
                     
                     if len(beneficiari) == 1:
