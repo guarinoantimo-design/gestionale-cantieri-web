@@ -46,6 +46,88 @@ def scarica_excel(df, filename, key, sheet_name="Dati"):
         key=key
     )
 
+def genera_estratto_conto(tipo_entita, nome_entita, data_ini, data_fin):
+    """Genera l'estratto conto per una specifica entità (Fornitore, Operaio o Categoria)."""
+    movimenti = []
+    
+    if tipo_entita == "Fornitore":
+        res_f = supabase.table("costo_materiali").select("*").eq("fornitore", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_f.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": f"Fattura {r['documento'] or 'N/D'}",
+                "Dettaglio": f"Imp. € {r['imponibile']:,.2f} + IVA {r['iva']:.0f}%",
+                "Tipo": "Fattura",
+                "Costo": float(r['totale']),
+                "Pagamento": 0.0
+            })
+        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Fornitore").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_p.data:
+            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'] or tipo_pag,
+                "Dettaglio": "",
+                "Tipo": tipo_pag,
+                "Costo": 0.0,
+                "Pagamento": float(r['importo'])
+            })
+    elif tipo_entita == "Operaio":
+        res_c = supabase.table("costo_manodopera").select("*").eq("operaio", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_c.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'] or "Lavoro in cantiere",
+                "Dettaglio": f"{r['ore']} ore x € {r['costo_orario']:,.2f}",
+                "Tipo": "Costo Personale",
+                "Costo": float(r['totale']),
+                "Pagamento": 0.0
+            })
+        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_p.data:
+            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'] or tipo_pag,
+                "Dettaglio": "",
+                "Tipo": tipo_pag,
+                "Costo": 0.0,
+                "Pagamento": float(r['importo'])
+            })
+    elif tipo_entita == "Categoria":
+        res_c = supabase.table("costo_amministrativo").select("*").eq("descrizione", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_c.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'],
+                "Dettaglio": "",
+                "Tipo": "Costo Amministrativo",
+                "Costo": float(r['importo']),
+                "Pagamento": 0.0
+            })
+        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Amministrativo").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_p.data:
+            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'] or tipo_pag,
+                "Dettaglio": "",
+                "Tipo": tipo_pag,
+                "Costo": 0.0,
+                "Pagamento": float(r['importo'])
+            })
+    
+    if not movimenti:
+        return pd.DataFrame()
+    
+    df = pd.DataFrame(movimenti)
+    df['Data_Obj'] = pd.to_datetime(df['Data'])
+    df = df.sort_values('Data_Obj').reset_index(drop=True)
+    df['Saldo'] = (df['Costo'] - df['Pagamento']).cumsum()
+    df['Data_it'] = df['Data'].apply(formatta_data_italiana)
+    
+    return df
+
 # --- FUNZIONE PULSANTE TORNA ALLA HOME ---
 def torna_alla_home():
     if st.button("⬅️ Torna alla Home", key=f"home_btn_{st.session_state.get('current_page', '')}"):
