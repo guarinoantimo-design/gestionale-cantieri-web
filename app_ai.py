@@ -47,13 +47,17 @@ def scarica_excel(df, filename, key, sheet_name="Dati"):
     )
 
 def genera_estratto_conto(tipo_entita, nome_entita, data_ini, data_fin):
-    """Genera l'estratto conto per una specifica entità (Fornitore, Operaio o Categoria)."""
+    """Genera l'estratto conto per una specifica entità, allineato alla logica del Registro Generale."""
     movimenti = []
+    costi_ids = []
     
     if tipo_entita == "Fornitore":
         res_f = supabase.table("costo_materiali").select("*").eq("fornitore", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
         for r in res_f.data:
+            id_u = f"Mat-{r['id']}"
+            costi_ids.append(id_u)
             movimenti.append({
+                "ID_Unico": id_u,
                 "Data": r['data'],
                 "Descrizione": f"Fattura {r['documento'] or 'N/D'}",
                 "Dettaglio": f"Imp. € {r['imponibile']:,.2f} + IVA {r['iva']:.0f}%",
@@ -61,21 +65,26 @@ def genera_estratto_conto(tipo_entita, nome_entita, data_ini, data_fin):
                 "Costo": float(r['totale']),
                 "Pagamento": 0.0
             })
-        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Fornitore").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
-        for r in res_p.data:
-            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
-            movimenti.append({
-                "Data": r['data'],
-                "Descrizione": r['descrizione'] or tipo_pag,
-                "Dettaglio": "",
-                "Tipo": tipo_pag,
-                "Costo": 0.0,
-                "Pagamento": float(r['importo'])
-            })
+        if costi_ids:
+            res_p_spec = supabase.table("pagamenti").select("*").in_("costo_rif_id", costi_ids).execute()
+            for r in res_p_spec.data:
+                movimenti.append({
+                    "ID_Unico": f"P-{r['id']}",
+                    "Data": r['data'],
+                    "Descrizione": r['descrizione'] or "Pagamento Specifico",
+                    "Dettaglio": "",
+                    "Tipo": "Pagamento Specifico",
+                    "Costo": 0.0,
+                    "Pagamento": float(r['importo'])
+                })
+                
     elif tipo_entita == "Operaio":
         res_c = supabase.table("costo_manodopera").select("*").eq("operaio", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
         for r in res_c.data:
+            id_u = f"M-{r['id']}"
+            costi_ids.append(id_u)
             movimenti.append({
+                "ID_Unico": id_u,
                 "Data": r['data'],
                 "Descrizione": r['descrizione'] or "Lavoro in cantiere",
                 "Dettaglio": f"{r['ore']} ore x € {r['costo_orario']:,.2f}",
@@ -83,21 +92,26 @@ def genera_estratto_conto(tipo_entita, nome_entita, data_ini, data_fin):
                 "Costo": float(r['totale']),
                 "Pagamento": 0.0
             })
-        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
-        for r in res_p.data:
-            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
-            movimenti.append({
-                "Data": r['data'],
-                "Descrizione": r['descrizione'] or tipo_pag,
-                "Dettaglio": "",
-                "Tipo": tipo_pag,
-                "Costo": 0.0,
-                "Pagamento": float(r['importo'])
-            })
+        if costi_ids:
+            res_p_spec = supabase.table("pagamenti").select("*").in_("costo_rif_id", costi_ids).execute()
+            for r in res_p_spec.data:
+                movimenti.append({
+                    "ID_Unico": f"P-{r['id']}",
+                    "Data": r['data'],
+                    "Descrizione": r['descrizione'] or "Pagamento Specifico",
+                    "Dettaglio": "",
+                    "Tipo": "Pagamento Specifico",
+                    "Costo": 0.0,
+                    "Pagamento": float(r['importo'])
+                })
+                
     elif tipo_entita == "Categoria":
         res_c = supabase.table("costo_amministrativo").select("*").eq("descrizione", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
         for r in res_c.data:
+            id_u = f"Amm-{r['id']}"
+            costi_ids.append(id_u)
             movimenti.append({
+                "ID_Unico": id_u,
                 "Data": r['data'],
                 "Descrizione": r['descrizione'],
                 "Dettaglio": "",
@@ -105,26 +119,34 @@ def genera_estratto_conto(tipo_entita, nome_entita, data_ini, data_fin):
                 "Costo": float(r['importo']),
                 "Pagamento": 0.0
             })
-        res_p = supabase.table("pagamenti").select("*").eq("tipo", "Amministrativo").eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
-        for r in res_p.data:
-            tipo_pag = "Pagamento Specifico" if r.get('costo_rif_id') else "Pagamento Generico"
-            movimenti.append({
-                "Data": r['data'],
-                "Descrizione": r['descrizione'] or tipo_pag,
-                "Dettaglio": "",
-                "Tipo": tipo_pag,
-                "Costo": 0.0,
-                "Pagamento": float(r['importo'])
-            })
+        if costi_ids:
+            res_p_spec = supabase.table("pagamenti").select("*").in_("costo_rif_id", costi_ids).execute()
+            for r in res_p_spec.data:
+                movimenti.append({
+                    "ID_Unico": f"P-{r['id']}",
+                    "Data": r['data'],
+                    "Descrizione": r['descrizione'] or "Pagamento Specifico",
+                    "Dettaglio": "",
+                    "Tipo": "Pagamento Specifico",
+                    "Costo": 0.0,
+                    "Pagamento": float(r['importo'])
+                })
     
     if not movimenti:
         return pd.DataFrame()
     
     df = pd.DataFrame(movimenti)
     df['Data_Obj'] = pd.to_datetime(df['Data'])
-    df = df.sort_values('Data_Obj').reset_index(drop=True)
+    df = df.sort_values(['Data_Obj', 'Tipo']).reset_index(drop=True)
     df['Saldo'] = (df['Costo'] - df['Pagamento']).cumsum()
     df['Data_it'] = df['Data'].apply(formatta_data_italiana)
+    
+    # Calcoliamo i pagamenti generici (acconti) solo come informazione a parte
+    tipo_pag = "Fornitore" if tipo_entita == "Fornitore" else ("Operaio" if tipo_entita == "Operaio" else "Amministrativo")
+    res_p_gen = supabase.table("pagamenti").select("importo").eq("tipo", tipo_pag).eq("riferimento", nome_entita).is_("costo_rif_id", "null").gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+    tot_generici = sum(float(r['importo']) for r in res_p_gen.data) if res_p_gen.data else 0.0
+    
+    df.attrs['tot_generici'] = tot_generici
     
     return df
 
