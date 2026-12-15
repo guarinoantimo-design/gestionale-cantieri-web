@@ -2098,17 +2098,19 @@ def page_stampe():
         except Exception as e: 
             st.error(f"Errore nel caricamento dei dati: {e}")
 
-    # --- TAB 8: SOTTOCONTI ---
+        # --- TAB 8: SOTTOCONTI ---
     with tab8:
         st.subheader("📑 Sottoconti (Mastri)")
         st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori.")
         
         with st.container():
             col_e1, col_e2 = st.columns(2)
-            e_data_ini = col_e1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="sc_data_ini")
-            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sc_data_fin")
+            e_data_ini = col_e1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="sott_data_ini")
+            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sott_data_fin")
             
-            tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="sc_tipo")
+            tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="sott_tipo")
+            
+            # ... (resto del codice invariato) ...
             
             if tipo_entita == "Fornitore":
                 try: lista = get_fornitori()['nome'].tolist()
