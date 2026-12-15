@@ -605,7 +605,7 @@ def page_riepilogo():
                     elif tipo_saldo == "Postdatato (Singola Scadenza)":
                         col_r1, col_r2 = st.columns(2)
                         data_scad_rapida = col_r1.date_input("Data Scadenza Unica", datetime.date.today() + datetime.timedelta(days=30), key="rapido_data_scad")
-                        tipo_titolo_rapido = col_r2.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key="rapido_tipo_titolo")
+                        tipo_titolo_rapido = col_r2.selectbox("Tipo Titolo", get_metodi_pagamento(), key="rapido_tipo_titolo")
                     
                     elif tipo_saldo == "Personalizzato (Date e Importi Manuali)":
                         st.write("Inserisci le date e gli importi delle tue rate.")
@@ -625,7 +625,7 @@ def page_riepilogo():
                             totale_assegnato += imp_scad
                             
                         st.info(f"Totale da pagare: **€ {df_da_saldare['Saldo'].sum():,.2f}** | Totale rate inserite: **€ {totale_assegnato:,.2f}**")
-                        tipo_titolo_rapido = st.selectbox("Tipo Titolo", ["Assegno", "Ri.Ba.", "Effetto", "Bonifico Futuro"], key="rapido_tipo_titolo_man")
+                        tipo_titolo_rapido = st.selectbox("Tipo Titolo", get_metodi_pagamento(), key="rapido_tipo_titolo_man")
 
                     if st.button("💶 Salda Tutte le Fatture", type="primary", key="rapido_btn_salda"):
                         with st.spinner("Registrazione dei pagamenti in corso..."):
