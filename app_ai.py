@@ -2125,7 +2125,7 @@ def page_stampe():
             if not lista:
                 st.warning(f"Nessun {tipo_entita} presente in anagrafica.")
             else:
-                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista, key="sc_nome_sel")
+                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista, key="sott_nome_sel")
                 
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 df_sc = genera_sottoconto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
@@ -2161,7 +2161,7 @@ def page_stampe():
                     
                     st.divider()
                     
-                    if st.button("📄 Genera PDF Sottoconto", type="primary", key="sc_pdf_btn"):
+                    if st.button("📄 Genera PDF Sottoconto", type="primary", key="sott_pdf_btn"):
                         try:
                             filename = f"Sottoconto_{nome_sel.replace(' ', '_')}_{datetime.date.today()}.pdf"
                             doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
