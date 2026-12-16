@@ -13,7 +13,7 @@ from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
-# Nuova libreria per Supabase
+# Nuova libreria per Supabas
 from st_supabase_connection import SupabaseConnection
 
 # --- CONFIGURAZIONE PAGINA ---
@@ -1367,9 +1367,6 @@ def page_stampe():
             opzioni_tipologia = ["Tutti", "Solo Operai", "Solo Materiale", "Operai + Materiali", "Operai + Materiali + Tutte le Categorie Amm."] + [f"Solo {cat}" for cat in lista_categorie]
             s_tipo = col_s4.selectbox("Tipologia Costo", opzioni_tipologia, key="st_tipo")
             
-            # ============================================================
-            # FASE 1: caricamento dati filtrati
-            # ============================================================
             try:
                 report_data = []
                 tot_report = 0.0
@@ -1414,9 +1411,6 @@ def page_stampe():
                 else:
                     df_rep = pd.DataFrame(report_data).sort_values("Data").reset_index(drop=True)
                     
-                    # ============================================================
-                    # FASE 2: ANTEPRIMA RISULTATI
-                    # ============================================================
                     st.markdown("### 🔍 Anteprima Risultati")
                     st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
                     
@@ -1447,9 +1441,6 @@ def page_stampe():
                     
                     st.divider()
                     
-                    # ============================================================
-                    # FASE 3: STAMPA (PDF / Excel)
-                    # ============================================================
                     col_btn1, col_btn2 = st.columns(2)
                     btn_pdf = col_btn1.button("🖨️ Genera PDF Cantiere", type="primary", use_container_width=True, key="st_btn_pdf_cantiere")
                     btn_excel = col_btn2.button("📊 Genera Excel Cantiere", type="secondary", use_container_width=True, key="st_btn_xl_cantiere")
@@ -1758,9 +1749,6 @@ def page_stampe():
                     tot_pag = df_pag['importo'].sum() if not df_pag.empty else 0.0
                     saldo = tot_costi - tot_pag
                     
-                    # ============================================================
-                    # ANTEPRIMA
-                    # ============================================================
                     st.markdown("### 🔍 Anteprima Risultati")
                     st.caption("Verifica i totali prima di generare il PDF.")
                     
@@ -1792,9 +1780,6 @@ def page_stampe():
                     
                     st.divider()
                     
-                    # ============================================================
-                    # STAMPA
-                    # ============================================================
                     col_btn1, col_btn2 = st.columns(2)
                     btn_pdf_liq = col_btn1.button("⚖️ Genera PDF Liquidità", type="primary", use_container_width=True, key="st_btn_pdf_liq")
                     btn_excel_liq = col_btn2.button("📊 Genera Excel Liquidità", type="secondary", use_container_width=True, key="st_btn_xl_liq")
@@ -2014,9 +1999,6 @@ def page_stampe():
             sc_stato = col_sc3.selectbox("Stato Scadenza", ["Tutti", "Da Pagare", "Pagato"], key="sc_stato_sel")
             sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti"] + get_metodi_pagamento(), key="sc_tipo_sel")
             
-            # ============================================================
-            # FASE 1: caricamento dati filtrati
-            # ============================================================
             try:
                 query = supabase.table("scadenze").select("*").gte("data_scadenza", str(sc_data_ini)).lte("data_scadenza", str(sc_data_fin))
                 if sc_stato != "Tutti": query = query.eq("stato", sc_stato)
@@ -2030,9 +2012,6 @@ def page_stampe():
                 else:
                     df_scad = df_scad.sort_values(by="data_scadenza").reset_index(drop=True)
                     
-                    # ============================================================
-                    # FASE 2: ANTEPRIMA RISULTATI
-                    # ============================================================
                     st.markdown("### 🔍 Anteprima Risultati")
                     st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
                     
@@ -2064,9 +2043,6 @@ def page_stampe():
                     
                     st.divider()
                     
-                    # ============================================================
-                    # FASE 3: STAMPA (PDF / Excel)
-                    # ============================================================
                     col_btn1, col_btn2 = st.columns(2)
                     btn_pdf_scad = col_btn1.button("📅 Genera PDF Scadenze", type="primary", use_container_width=True, key="st_btn_pdf_scad")
                     btn_excel_scad = col_btn2.button("📊 Genera Excel Scadenze", type="secondary", use_container_width=True, key="st_btn_xl_scad")
@@ -2315,8 +2291,10 @@ def page_stampe():
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
-            if nome_sel == "TUTTI":
+                if nome_sel == "TUTTI":
+                    # ============================================================
                     # OTTIMIZZAZIONE: 2 query aggregate invece di 2×N
+                    # ============================================================
                     with st.spinner("Calcolo riepilogo per tutti i soggetti..."):
                         try:
                             # ---------- QUERY 1: COSTI (Dare) ----------
