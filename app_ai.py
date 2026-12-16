@@ -2429,7 +2429,7 @@ def page_stampe():
     # --- TAB 7: SOTTOCONTI / ESTRATTI CONTO ---
     with tab7:
         st.subheader("📑 Sottoconti (Mastri) / Estratti Conto")
-        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Seleziona **TUTTI** per ottenere solo il riepilogo Dare/Avere/Saldo per soggetto.")
+        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Per gli Operai viene mostrato anche il numero di giorni di lavoro (Ore/8). Seleziona **TUTTI** per il riepilogo Dare/Avere/Saldo per soggetto.")
         
         with st.container():
             col_e1, col_e2 = st.columns(2)
@@ -2456,6 +2456,7 @@ def page_stampe():
                 
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
+                is_operaio = (tipo_interno == "Operaio")
                 
                 if nome_sel == "TUTTI":
                     # ============================================================
@@ -2474,13 +2475,16 @@ def page_stampe():
                                     df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
 
                             elif tipo_interno == "Operaio":
-                                res_costi = supabase.table("costo_manodopera").select("operaio, totale").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                # Per gli Operai includiamo anche le ore per calcolare i giorni (Ore/8)
+                                res_costi = supabase.table("costo_manodopera").select("operaio, totale, ore").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
                                 df_costi_raw = pd.DataFrame(res_costi.data)
                                 if not df_costi_raw.empty:
-                                    df_costi_agg = df_costi_raw.groupby('operaio', as_index=False)['totale'].sum()
-                                    df_costi_agg.columns = ['soggetto', 'Dare']
+                                    df_costi_raw['totale'] = pd.to_numeric(df_costi_raw['totale'], errors='coerce').fillna(0.0)
+                                    df_costi_raw['ore'] = pd.to_numeric(df_costi_raw['ore'], errors='coerce').fillna(0.0)
+                                    df_costi_agg = df_costi_raw.groupby('operaio', as_index=False)[['totale', 'ore']].sum()
+                                    df_costi_agg.columns = ['soggetto', 'Dare', 'Ore']
                                 else:
-                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
+                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare', 'Ore'])
 
                             else:  # Categoria Amministrativa
                                 res_costi = supabase.table("costo_amministrativo").select("descrizione, importo").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
@@ -2505,16 +2509,27 @@ def page_stampe():
                             df_rie = pd.merge(df_costi_agg, df_pag_agg, on='soggetto', how='outer')
                             df_rie['Dare'] = pd.to_numeric(df_rie['Dare'], errors='coerce').fillna(0.0)
                             df_rie['Avere'] = pd.to_numeric(df_rie['Avere'], errors='coerce').fillna(0.0)
+                            
+                            # Se Operaio: aggiungo Giorni (Ore/8)
+                            if is_operaio:
+                                if 'Ore' not in df_rie.columns:
+                                    df_rie['Ore'] = 0.0
+                                df_rie['Ore'] = pd.to_numeric(df_rie['Ore'], errors='coerce').fillna(0.0)
+                                df_rie['Giorni'] = df_rie['Ore'] / 8.0
+                            
                             df_rie['Saldo'] = df_rie['Dare'] - df_rie['Avere']
 
-                            df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01)]
+                            df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01) | ((df_rie['Ore'].abs() >= 0.01) if is_operaio else False)]
                             df_rie = df_rie[df_rie['soggetto'].isin(lista)]
                             df_rie = df_rie.sort_values('Saldo', ascending=False).reset_index(drop=True)
                             df_rie = df_rie.rename(columns={'soggetto': col_label})
 
                         except Exception as e:
                             st.error(f"Errore nel calcolo del riepilogo: {e}")
-                            df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
+                            if is_operaio:
+                                df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Ore', 'Giorni', 'Saldo'])
+                            else:
+                                df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
 
                     if df_rie.empty:
                         st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
@@ -2522,26 +2537,52 @@ def page_stampe():
                         tot_dare = df_rie['Dare'].sum()
                         tot_avere = df_rie['Avere'].sum()
                         tot_saldo = df_rie['Saldo'].sum()
+                        tot_ore = float(df_rie['Ore'].sum()) if is_operaio else None
+                        tot_giorni = float(df_rie['Giorni'].sum()) if is_operaio else None
                         
                         st.markdown(f"### Riepilogo {tipo_entita}")
                         
-                        col_k1, col_k2, col_k3 = st.columns(3)
-                        col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
-                        col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
-                        if tot_saldo > 0.01:
-                            col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
-                        elif tot_saldo < -0.01:
-                            col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                        if is_operaio:
+                            col_k1, col_k2, col_k3, col_k4 = st.columns(4)
+                            col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                            if tot_saldo > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                            elif tot_saldo < -0.01:
+                                col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
+                            col_k4.metric("Giorni (8h)", f"{tot_giorni:,.1f}", delta=f"{tot_ore:,.1f} ore")
                         else:
-                            col_k3.metric("Saldo", "In pari")
+                            col_k1, col_k2, col_k3 = st.columns(3)
+                            col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                            if tot_saldo > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                            elif tot_saldo < -0.01:
+                                col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
                         
-                        df_vis = df_rie.copy()
-                        df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
-                        st.dataframe(df_vis.style.format({
-                            'Dare (€)': '€ {:,.2f}',
-                            'Avere (€)': '€ {:,.2f}',
-                            'Saldo (€)': '€ {:,.2f}'
-                        }), use_container_width=True)
+                        # Anteprima: colonne diverse se Operaio (aggiunge Ore e Giorni)
+                        if is_operaio:
+                            df_vis = df_rie[[col_label, 'Ore', 'Giorni', 'Dare', 'Avere', 'Saldo']].copy()
+                            df_vis.columns = [col_label, 'Ore', 'Giorni (8h)', 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                            st.dataframe(df_vis.style.format({
+                                'Ore': '{:,.1f}',
+                                'Giorni (8h)': '{:,.1f}',
+                                'Dare (€)': '€ {:,.2f}',
+                                'Avere (€)': '€ {:,.2f}',
+                                'Saldo (€)': '€ {:,.2f}'
+                            }), use_container_width=True)
+                        else:
+                            df_vis = df_rie.copy()
+                            df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                            st.dataframe(df_vis.style.format({
+                                'Dare (€)': '€ {:,.2f}',
+                                'Avere (€)': '€ {:,.2f}',
+                                'Saldo (€)': '€ {:,.2f}'
+                            }), use_container_width=True)
                         
                         st.divider()
                         
@@ -2558,17 +2599,41 @@ def page_stampe():
                                 elements.append(Paragraph(f"Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
                                 elements.append(Spacer(1, 12))
                                 
-                                data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
-                                for _, r in df_rie.iterrows():
+                                if is_operaio:
+                                    data_rows = [[col_label, "Ore", "Giorni (8h)", "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                    for _, r in df_rie.iterrows():
+                                        data_rows.append([
+                                            Paragraph(str(r[col_label]), style_cell),
+                                            Paragraph(f"{r['Ore']:,.1f}", style_num),
+                                            Paragraph(f"{r['Giorni']:,.1f}", style_num),
+                                            Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                            Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                            Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        ])
                                     data_rows.append([
-                                        Paragraph(str(r[col_label]), style_cell),
-                                        Paragraph(f"{r['Dare']:,.2f}", style_num),
-                                        Paragraph(f"{r['Avere']:,.2f}", style_num),
-                                        Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        "TOTALI",
+                                        f"{tot_ore:,.1f}",
+                                        f"{tot_giorni:,.1f}",
+                                        f"€ {tot_dare:,.2f}",
+                                        f"€ {tot_avere:,.2f}",
+                                        f"€ {tot_saldo:,.2f}"
                                     ])
-                                data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                    col_widths = [170, 60, 65, 95, 95, 95]
+                                    idx_saldo = 5
+                                else:
+                                    data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                    for _, r in df_rie.iterrows():
+                                        data_rows.append([
+                                            Paragraph(str(r[col_label]), style_cell),
+                                            Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                            Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                            Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        ])
+                                    data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                    col_widths = [250, 100, 100, 100]
+                                    idx_saldo = 3
                                 
-                                t = Table(data_rows, colWidths=[250, 100, 100, 100], repeatRows=1)
+                                t = Table(data_rows, colWidths=col_widths, repeatRows=1)
                                 style_cmds = [
                                     ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
                                     ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -2582,9 +2647,9 @@ def page_stampe():
                                 ]
                                 for i, (_, r) in enumerate(df_rie.iterrows(), start=1):
                                     if r['Saldo'] > 0.01:
-                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#FADBD8")))
+                                        style_cmds.append(('BACKGROUND', (idx_saldo, i), (idx_saldo, i), colors.HexColor("#FADBD8")))
                                     elif r['Saldo'] < -0.01:
-                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#D5F4E6")))
+                                        style_cmds.append(('BACKGROUND', (idx_saldo, i), (idx_saldo, i), colors.HexColor("#D5F4E6")))
                                 
                                 t.setStyle(TableStyle(style_cmds))
                                 elements.append(t)
@@ -2606,18 +2671,42 @@ def page_stampe():
                         tot_avere = df_sc['Avere'].sum()
                         saldo_fin = df_sc['Saldo'].iloc[-1]
                         
+                        # Per Operaio: calcolo ore/giorni nel periodo filtrato
+                        ore_operaio = None
+                        giorni_operaio = None
+                        if is_operaio:
+                            try:
+                                res_ore = supabase.table("costo_manodopera").select("ore").eq("operaio", nome_sel).gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                if res_ore.data:
+                                    ore_operaio = sum(float(x.get('ore') or 0) for x in res_ore.data)
+                                    giorni_operaio = ore_operaio / 8.0
+                            except Exception:
+                                ore_operaio = None
+                                giorni_operaio = None
+                        
                         st.markdown(f"### Sottoconto: **{nome_sel}**")
                         
-                        col_k1, col_k2, col_k3 = st.columns(3)
-                        col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
-                        col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
-                        
-                        if saldo_fin > 0.01:
-                            col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
-                        elif saldo_fin < -0.01:
-                            col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                        if is_operaio and giorni_operaio is not None:
+                            col_k1, col_k2, col_k3, col_k4 = st.columns(4)
+                            col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                            if saldo_fin > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                            elif saldo_fin < -0.01:
+                                col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
+                            col_k4.metric("Giorni (8h)", f"{giorni_operaio:,.1f}", delta=f"{ore_operaio:,.1f} ore")
                         else:
-                            col_k3.metric("Saldo", "In pari")
+                            col_k1, col_k2, col_k3 = st.columns(3)
+                            col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                            if saldo_fin > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                            elif saldo_fin < -0.01:
+                                col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
                         
                         df_vis = df_sc[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Dare', 'Avere', 'Saldo']].copy()
                         df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi (€)', 'Pagamenti (€)', 'Saldo (€)']
@@ -2641,6 +2730,12 @@ def page_stampe():
                                 
                                 elements.append(Paragraph(f"Sottoconto: {nome_sel}", styles['Title']))
                                 elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                
+                                # Per Operaio: aggiungo riga con Ore e Giorni (8h)
+                                if is_operaio and ore_operaio is not None:
+                                    elements.append(Spacer(1, 6))
+                                    elements.append(Paragraph(f"<b>Ore lavorate nel periodo:</b> {ore_operaio:,.1f} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Giorni equivalenti (8h):</b> {giorni_operaio:,.1f}", styles['Normal']))
+                                
                                 elements.append(Spacer(1, 12))
                                 
                                 data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi (€)", "Pagamenti (€)", "Saldo (€)"]]
