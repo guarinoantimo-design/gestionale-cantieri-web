@@ -2316,10 +2316,8 @@ def page_stampe():
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
             if nome_sel == "TUTTI":
-                    # ============================================================
                     # OTTIMIZZAZIONE: 2 query aggregate invece di 2×N
-                    # ============================================================
-                    with st.spinner(f"Calcolo riepilogo per tutti i soggetti..."):
+                    with st.spinner("Calcolo riepilogo per tutti i soggetti..."):
                         try:
                             # ---------- QUERY 1: COSTI (Dare) ----------
                             if tipo_interno == "Fornitore":
@@ -2365,12 +2363,8 @@ def page_stampe():
                             df_rie['Avere'] = pd.to_numeric(df_rie['Avere'], errors='coerce').fillna(0.0)
                             df_rie['Saldo'] = df_rie['Dare'] - df_rie['Avere']
 
-                            # Escludi soggetti senza movimenti (Dare e Avere entrambi ~0)
                             df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01)]
-
-                            # Mantieni solo i soggetti presenti in anagrafica (stesso comportamento del vecchio codice)
                             df_rie = df_rie[df_rie['soggetto'].isin(lista)]
-
                             df_rie = df_rie.sort_values('Saldo', ascending=False).reset_index(drop=True)
                             df_rie = df_rie.rename(columns={'soggetto': col_label})
 
@@ -2378,9 +2372,6 @@ def page_stampe():
                             st.error(f"Errore nel calcolo del riepilogo: {e}")
                             df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
 
-                    # ============================================================
-                    # Da qui in poi il codice è identico a prima
-                    # ============================================================
                     if df_rie.empty:
                         st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
                     else:
