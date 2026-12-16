@@ -531,7 +531,7 @@ def page_riepilogo():
 
     st.divider()
 
-        # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
+    # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
     if not st.session_state.is_viewer:
         with st.expander("🔍 Visualizza ed Elimina Pagamenti", expanded=True):
             try:
@@ -612,121 +612,6 @@ def page_riepilogo():
                                     st.rerun()
             except Exception as e:
                 st.error(f"Errore nel recupero dei pagamenti: {e}")
-
-    st.divider()
-
-    # === SEZIONE 3: COSTI DEL PERIODO ===
-    st.subheader("📋 Costi del Periodo")
-    st.write("Elenco dei costi del periodo. Usa il pulsante '💶 Paga' per registrare rapidamente un pagamento sul soggetto. Per il saldo, consulta 'Stampe → Sottoconti'.")
-
-    col_d1, col_d2 = st.columns(2)
-    data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
-    data_fine_report = col_d2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="data_fine_report")
-
-    col_r1, col_r2 = st.columns(2)
-    try: df_cantieri = get_cantieri()
-    except: df_cantieri = pd.DataFrame()
-
-    opzioni_cantieri = ["Tutti i cantieri"] + [f"{row['id']} - {row['indirizzo']}" for _, row in df_cantieri.iterrows()] if not df_cantieri.empty else ["Tutti i cantieri"]
-    filtro_cantiere = col_r1.selectbox("Seleziona Cantiere", opzioni_cantieri, key="filtro_cantiere_report")
-    filtro_descrizione = col_r2.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
-    
-    col_f1, col_f2 = st.columns(2)
-    filtro_tipologia = col_f1.selectbox("Tipologia Costo", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="filtro_tipologia_report")
-    
-    filtro_specifico = "Tutti"
-    if filtro_tipologia == "Personale":
-        try: lista_op = ["Tutti gli operai"] + get_operai()['nome'].tolist()
-        except: lista_op = ["Tutti gli operai"]
-        filtro_specifico = col_f2.selectbox("Seleziona Operaio", lista_op, key="filtro_operaio_report")
-    elif filtro_tipologia == "Materiale":
-        try: lista_forn = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
-        except: lista_forn = ["Tutti i fornitori"]
-        filtro_specifico = col_f2.selectbox("Seleziona Fornitore", lista_forn, key="filtro_fornitore_report")
-    elif filtro_tipologia == "Amministrativo":
-        try: lista_cat = ["Tutte le categorie"] + [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
-        except: lista_cat = ["Tutte le categorie"]
-        filtro_specifico = col_f2.selectbox("Seleziona Categoria", lista_cat, key="filtro_categoria_report")
-
-    costi_list = []
-    try:
-        if filtro_tipologia in ["Tutti", "Personale"]:
-            res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-            for r in res.data:
-                if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
-                if filtro_tipologia == "Personale" and filtro_specifico != "Tutti gli operai" and r['operaio'] != filtro_specifico: continue
-                desc = r['operaio'] + " " + (r['descrizione'] or "")
-                if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
-                costi_list.append({"Data": r['data'], "Tipo": "Personale", "Soggetto": r['operaio'], "Descrizione": desc, "Importo": float(r['totale'])})
-                
-        if filtro_tipologia in ["Tutti", "Materiale"]:
-            res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-            for r in res.data:
-                if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
-                if filtro_tipologia == "Materiale" and filtro_specifico != "Tutti i fornitori" and r['fornitore'] != filtro_specifico: continue
-                if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
-                desc = r['fornitore'] + (f" - Doc. {r['documento']}" if r['documento'] else "")
-                costi_list.append({"Data": r['data'], "Tipo": "Materiale", "Soggetto": r['fornitore'], "Descrizione": desc, "Importo": float(r['totale'])})
-                
-        if filtro_tipologia in ["Tutti", "Amministrativo"]:
-            res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-            for r in res.data:
-                if filtro_tipologia == "Amministrativo" and filtro_specifico != "Tutte le categorie" and r['descrizione'] != filtro_specifico: continue
-                if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
-                costi_list.append({"Data": r['data'], "Tipo": "Amministrativo", "Soggetto": r['descrizione'], "Descrizione": r['descrizione'], "Importo": float(r['importo'])})
-    except Exception as e: st.error(f"Errore caricamento costi: {e}")
-
-    if not costi_list:
-        st.info("Nessun costo trovato con i filtri selezionati.")
-    else:
-        df_costi = pd.DataFrame(costi_list).sort_values("Data", ascending=False).reset_index(drop=True)
-        df_costi['idx'] = df_costi.index
-        
-        st.markdown(f"### Totale Costi: **€ {df_costi['Importo'].sum():,.2f}**")
-        
-        if 'paga_da_costo' not in st.session_state: st.session_state.paga_da_costo = None
-        
-        for _, row in df_costi.iterrows():
-            col_info, col_btn = st.columns([8, 2])
-            with col_info:
-                st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['Soggetto']} | {row['Descrizione']} | **€ {row['Importo']:,.2f}**")
-            with col_btn:
-                if not st.session_state.is_viewer:
-                    if st.button("💶 Paga", key=f"btn_paga_idx_{row['idx']}", use_container_width=True):
-                        st.session_state.paga_da_costo = row.to_dict()
-                        st.rerun()
-        
-        if not st.session_state.is_viewer and st.session_state.paga_da_costo is not None:
-            costo_sel = st.session_state.paga_da_costo
-            st.divider()
-            st.markdown(f"#### 💶 Pagamento Rapido per: {costo_sel['Soggetto']}")
-            st.caption(f"Costo di riferimento: {costo_sel['Descrizione']} - € {costo_sel['Importo']:,.2f}")
-            
-            tipo_pag_map = {"Personale": "Operaio", "Materiale": "Fornitore", "Amministrativo": "Amministrativo"}
-            tipo_pag = tipo_pag_map.get(costo_sel['Tipo'], "Amministrativo")
-            
-            with st.form(f"form_pag_rapido_{costo_sel['idx']}"):
-                col_r1, col_r2 = st.columns(2)
-                p_data = col_r1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY")
-                p_importo = col_r2.number_input("Importo (€)", min_value=0.01, value=float(costo_sel['Importo']), step=10.0)
-                p_desc = st.text_input("Descrizione (opzionale)", placeholder="Es. Saldo, Acconto...")
-                
-                col_b1, col_b2 = st.columns(2)
-                if col_b1.form_submit_button("💶 Conferma Pagamento", type="primary"):
-                    dati_pag = {
-                        "data": p_data.strftime('%Y-%m-%d'),
-                        "tipo": tipo_pag,
-                        "riferimento": costo_sel['Soggetto'],
-                        "importo": p_importo,
-                        "descrizione": p_desc or f"Pagamento per {costo_sel['Tipo']}"
-                    }
-                    supabase.table("pagamenti").insert(dati_pag).execute()
-                    st.session_state.paga_da_costo = None
-                    st.success(f"Pagamento di € {p_importo:,.2f} registrato per {costo_sel['Soggetto']}!")
-                    st.rerun()
-                if col_b2.form_submit_button("Annulla"):
-                    st.session_state.paga_da_costo = None
-                    st.rerun()
 def page_utenti():
     torna_alla_home()
     st.title("👤 Gestione Utenti")
