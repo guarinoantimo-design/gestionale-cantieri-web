@@ -2080,23 +2080,44 @@ def page_stampe():
             c_cantiere = col_c3.selectbox("Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="c_cant_sel")
             c_tipologia = col_c4.selectbox("Tipologia", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="c_tipo_sel")
             
+            # Filtro specifico dinamico in base alla tipologia (stessa UX del filtro Fornitore per Materiale)
+            c_fornitore = "Tutti i fornitori"
+            c_operaio = "Tutti gli operai"
+            c_categoria = "Tutte le categorie"
+            
             if c_tipologia in ["Tutti", "Materiale"]:
                 try: lista_fornitori = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
                 except: lista_fornitori = ["Tutti i fornitori"]
                 c_fornitore = col_c5.selectbox("Fornitore", lista_fornitori, key="c_forn_sel")
-            else:
-                c_fornitore = "Tutti i fornitori"
-                col_c5.info("Filtro Fornitore non attivo.")
-            
+            elif c_tipologia == "Personale":
+                try: lista_operai = ["Tutti gli operai"] + get_operai()['nome'].tolist()
+                except: lista_operai = ["Tutti gli operai"]
+                c_operaio = col_c5.selectbox("Operaio", lista_operai, key="c_op_sel")
+            elif c_tipologia == "Amministrativo":
+                try:
+                    res_cat = supabase.table("categorie_amministrative").select("nome").execute()
+                    lista_categorie_amm = ["Tutte le categorie"] + [c['nome'] for c in res_cat.data]
+                except:
+                    lista_categorie_amm = ["Tutte le categorie"]
+                c_categoria = col_c5.selectbox("Categoria", lista_categorie_amm, key="c_cat_sel")
+        
         try:
             costi_list = []
+            
             if c_tipologia in ["Tutti", "Personale"]:
                 q_man = supabase.table("costo_manodopera").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 if c_cantiere[1] != 0: q_man = q_man.eq("cantiere_id", c_cantiere[1])
+                if c_operaio != "Tutti gli operai": q_man = q_man.eq("operaio", c_operaio)
                 res_man = q_man.execute()
                 for r in res_man.data:
                     tot = float(r['totale'])
-                    costi_list.append({"Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"),
+                        "Tipologia": "Personale",
+                        "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""),
+                        "Imponibile": tot, "IVA": 0.0, "Totale": tot
+                    })
             
             if c_tipologia in ["Tutti", "Materiale"]:
                 q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
@@ -2106,14 +2127,27 @@ def page_stampe():
                 for r in res_mat.data:
                     imp = float(r['imponibile']); aliquota = float(r['iva'])
                     importo_iva = imp * (aliquota / 100)
-                    costi_list.append({"Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Materiale", "Descrizione": r['fornitore'], "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"),
+                        "Tipologia": "Materiale",
+                        "Descrizione": r['fornitore'],
+                        "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva
+                    })
             
             if c_tipologia in ["Tutti", "Amministrativo"]:
                 q_amm = supabase.table("costo_amministrativo").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
+                if c_categoria != "Tutte le categorie": q_amm = q_amm.eq("descrizione", c_categoria)
                 res_amm = q_amm.execute()
                 for r in res_amm.data:
                     imp = float(r['importo'])
-                    costi_list.append({"Data": r['data'], "Cantiere": "Generale", "Tipologia": "Amministrativo", "Descrizione": r['descrizione'], "Imponibile": imp, "IVA": 0.0, "Totale": imp})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": "Generale",
+                        "Tipologia": "Amministrativo",
+                        "Descrizione": r['descrizione'],
+                        "Imponibile": imp, "IVA": 0.0, "Totale": imp
+                    })
 
             if not costi_list:
                 st.warning("Nessun costo trovato con i filtri selezionati.")
@@ -2125,7 +2159,7 @@ def page_stampe():
                 df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale']]
                 df_web.columns = ['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imp. (€)', 'IVA (€)', 'Tot. Fatt. (€)']
                 
-                st.markdown(f"**Totale Costi:** € {df_costi['Totale'].sum():,.2f} (di cui IVA: € {df_costi['IVA'].sum():,.2f})")
+                st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} (di cui IVA: € {df_costi['IVA'].sum():,.2f})")
                 st.dataframe(df_web, use_container_width=True)
                 
                 st.divider()
@@ -2148,28 +2182,52 @@ def page_stampe():
                             canvas.restoreState()
 
                         elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
+                        
+                        # Costruzione testo filtri (mostra solo i filtri attivi)
                         filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia}"
-                        if c_tipologia in ["Tutti", "Materiale"]: filter_text += f" | Fornitore: {c_fornitore}"
+                        if c_tipologia in ["Tutti", "Materiale"] and c_fornitore != "Tutti i fornitori":
+                            filter_text += f" | Fornitore: {c_fornitore}"
+                        if c_tipologia == "Personale" and c_operaio != "Tutti gli operai":
+                            filter_text += f" | Operaio: {c_operaio}"
+                        if c_tipologia == "Amministrativo" and c_categoria != "Tutte le categorie":
+                            filter_text += f" | Categoria: {c_categoria}"
                         elements.append(Paragraph(filter_text, styles['Normal']))
                         elements.append(Spacer(1, 12))
                         
                         data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt. (€)", "IVA (€)", "Tot. Fatt. (€)"]]
                         for _, r in df_costi.iterrows():
                             data_rows.append([
-                                formatta_data_italiana(r['Data']), Paragraph(str(r['Cantiere']), style_cell), str(r['Tipologia']), Paragraph(str(r['Descrizione']), style_cell), Paragraph(f"{r['Imponibile']:,.2f}", style_num), Paragraph(f"{r['IVA']:,.2f}", style_num), Paragraph(f"{r['Totale']:,.2f}", style_num)
+                                formatta_data_italiana(r['Data']),
+                                Paragraph(str(r['Cantiere']), style_cell),
+                                str(r['Tipologia']),
+                                Paragraph(str(r['Descrizione']), style_cell),
+                                Paragraph(f"{r['Imponibile']:,.2f}", style_num),
+                                Paragraph(f"{r['IVA']:,.2f}", style_num),
+                                Paragraph(f"{r['Totale']:,.2f}", style_num)
                             ])
                         
                         data_rows.append(["", "", "", "TOTALI", f"€ {df_costi['Imponibile'].sum():,.2f}", f"€ {df_costi['IVA'].sum():,.2f}", f"€ {df_costi['Totale'].sum():,.2f}"])
                         
                         t = Table(data_rows, colWidths=[55, 130, 70, 220, 75, 60, 80], repeatRows=1)
                         t.setStyle(TableStyle([
-                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 8), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
+                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                            ('FONTSIZE', (0, 0), (-1, 0), 8),
+                            ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")),
+                            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                            ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                            ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
                         ]))
                         elements.append(t)
                         doc.build(elements, onFirstPage=intestazione_pagina_costi, onLaterPages=intestazione_pagina_costi)
-                        st.success(f"PDF generato con successo!")
-                        with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
-                    except Exception as e: st.error(f"Errore PDF: {e}")
+                        st.success("PDF generato con successo!")
+                        with open(filename, "rb") as f:
+                            st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
+                    except Exception as e:
+                        st.error(f"Errore PDF: {e}")
                 
                 if btn_excel_costi:
                     try:
@@ -2178,9 +2236,10 @@ def page_stampe():
                         df_excel = df_excel[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale']]
                         df_excel.columns = ['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imp. (€)', 'IVA (€)', 'Tot. Fatt. (€)']
                         scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
-                        st.success(f"Excel generato con successo!")
-                    except Exception as e: st.error(f"Errore Excel: {e}")
-        except Exception as e: 
+                        st.success("Excel generato con successo!")
+                    except Exception as e:
+                        st.error(f"Errore Excel: {e}")
+        except Exception as e:
             st.error(f"Errore nel caricamento dei dati: {e}")
 
         # --- TAB 8: SOTTOCONTI ---
