@@ -1082,6 +1082,7 @@ def page_incassi():
             st.markdown(f"### Totale Incassi Filtrati: **€ {df['totale'].sum():,.2f}** (Imponibile: € {df['imponibile'].sum():,.2f})")
 
 def page_scadenze():
+    import calendar
     torna_alla_home()
     st.title("📅 Gestione Scadenze e Pagamenti Emessi")
     st.write("Registra Assegni, Ri.Ba., Effetti e altre scadenze future.")
@@ -1101,78 +1102,95 @@ def page_scadenze():
             with st.form("form_nuova_scadenza", clear_on_submit=True):
                 col1, col2, col3 = st.columns(3)
                 data_em = col1.date_input("Data Emissione", datetime.date.today(), format="DD/MM/YYYY")
-                data_sc = col2.date_input("Data Scadenza", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
+                data_sc = col2.date_input("Data Prima Scadenza", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
                 lista_metodi = get_metodi_pagamento()
                 tipo_scad = col3.selectbox("Tipo", lista_metodi)
                 
                 col4, col5 = st.columns(2)
-                cat_benef = col4.selectbox("Categoria Beneficiario", ["Fornitore", "Operaio", "Amministrativo"])
-                
-                if cat_benef == "Fornitore": benef_list = df_fornitori['nome'].tolist() if not df_fornitori.empty else []
-                elif cat_benef == "Operaio": benef_list = df_operai['nome'].tolist() if not df_operai.empty else []
-                else: benef_list = lista_categorie
-                    
-                beneficiario = col5.selectbox("Beneficiario", benef_list)
+                # Solo Fornitori: Operai e Amministrativo non sono più visibili
+                benef_list = df_fornitori['nome'].tolist() if not df_fornitori.empty else []
+                beneficiario = col4.selectbox("Fornitore", benef_list if benef_list else ["Nessuno"])
+                num_rate = col5.number_input("Numero Rate", min_value=1, max_value=120, value=1, step=1)
                 
                 col6, col7 = st.columns(2)
-                importo = col6.number_input("Importo (€)", min_value=0.0, step=10.0)
+                importo = col6.number_input("Importo Totale (€)", min_value=0.0, step=10.0)
                 note = col7.text_input("Note (es. N. Assegno, Fattura)")
                 
                 if st.form_submit_button("Salva Scadenza"):
-                    if beneficiario and importo > 0:
-                        pag_id = None
-                        # --- Se la scadenza è per un Fornitore, registra subito il pagamento nel mastro ---
-                        if cat_benef == "Fornitore":
-                            try:
-                                desc_pag = f"Pagamento scadenza ({tipo_scad})"
-                                if note:
-                                    desc_pag += f": {note}"
-                                res_pag = supabase.table("pagamenti").insert({
-                                    # Data pagamento = data emissione (default oggi) così è subito visibile nel mastro.
-                                    # Per usare la data della scadenza: sostituisci data_em.strftime('%Y-%m-%d') con data_sc.strftime('%Y-%m-%d')
-                                    "data": data_em.strftime('%Y-%m-%d'),
-                                    "tipo": "Fornitore",
-                                    "riferimento": beneficiario,
-                                    "importo": float(importo),
-                                    "descrizione": desc_pag
-                                }).execute()
-                                if res_pag.data:
-                                    pag_id = res_pag.data[0]['id']
+                    if beneficiario and beneficiario != "Nessuno" and importo > 0:
+                        if num_rate > 1 and importo < num_rate * 0.01:
+                            st.error("Importo troppo basso per il numero di rate selezionato.")
+                        else:
+                            # Calcolo rate: rata base arrotondata al centesimo, ultima assorbe lo scarto
+                            rata_base = round(float(importo) / num_rate, 2)
+                            rate_importi = [rata_base] * (num_rate - 1)
+                            ultima_rata = round(float(importo) - rata_base * (num_rate - 1), 2)
+                            rate_importi.append(ultima_rata)
+
+                            # Date: prima rata = data_sc; rate successive = ultimo giorno del mese successivo progressivo
+                            date_rate = []
+                            for i in range(num_rate):
+                                if i == 0:
+                                    date_rate.append(data_sc)
                                 else:
-                                    st.warning("Pagamento creato ma ID non restituito: la scadenza non sarà collegata.")
+                                    m = data_sc.month + i
+                                    y = data_sc.year + (m - 1) // 12
+                                    m = (m - 1) % 12 + 1
+                                    last_day = calendar.monthrange(y, m)[1]
+                                    date_rate.append(datetime.date(y, m, last_day))
+
+                            pag_ids = []
+                            scad_ids = []
+                            try:
+                                # 1) Creo i pagamenti nel mastro (uno per rata)
+                                for i, (data_rata, imp_rata) in enumerate(zip(date_rate, rate_importi), start=1):
+                                    desc_pag = f"Pagamento scadenza ({tipo_scad})"
+                                    if num_rate > 1:
+                                        desc_pag += f" rata {i}/{num_rate}"
+                                    if note:
+                                        desc_pag += f": {note}"
+                                    res_pag = supabase.table("pagamenti").insert({
+                                        "data": data_em.strftime('%Y-%m-%d'),
+                                        "tipo": "Fornitore",
+                                        "riferimento": beneficiario,
+                                        "importo": float(imp_rata),
+                                        "descrizione": desc_pag
+                                    }).execute()
+                                    pag_id = res_pag.data[0]['id'] if res_pag.data else None
+                                    pag_ids.append(pag_id)
+
+                                # 2) Creo le scadenze collegate ai pagamenti
+                                for i, (data_rata, imp_rata) in enumerate(zip(date_rate, rate_importi)):
+                                    dati_scad = {
+                                        "data_emissione": data_em.strftime('%Y-%m-%d'),
+                                        "data_scadenza": data_rata.strftime('%Y-%m-%d'),
+                                        "tipo": tipo_scad,
+                                        "categoria_beneficiario": "Fornitore",
+                                        "beneficiario": beneficiario,
+                                        "importo": float(imp_rata),
+                                        "note": note,
+                                        "stato": "Da Pagare"
+                                    }
+                                    if pag_ids[i] is not None:
+                                        dati_scad["pagamento_rif_id"] = pag_ids[i]
+                                    res_scad = supabase.table("scadenze").insert(dati_scad).execute()
+                                    if res_scad.data:
+                                        scad_ids.append(res_scad.data[0]['id'])
+
+                                st.success(f"{num_rate} scadenza/e registrata/e e {len([p for p in pag_ids if p])} pagamento/i creati nel mastro del fornitore.")
+                                st.rerun()
                             except Exception as e:
-                                st.error(f"Errore nella creazione del pagamento: {e}")
-                                st.stop()
-                        
-                        dati_scad = {
-                            "data_emissione": data_em.strftime('%Y-%m-%d'),
-                            "data_scadenza": data_sc.strftime('%Y-%m-%d'),
-                            "tipo": tipo_scad,
-                            "categoria_beneficiario": cat_benef,
-                            "beneficiario": beneficiario,
-                            "importo": importo,
-                            "note": note,
-                            "stato": "Da Pagare"
-                        }
-                        if pag_id is not None:
-                            dati_scad["pagamento_rif_id"] = pag_id
-                        
-                        try:
-                            supabase.table("scadenze").insert(dati_scad).execute()
-                        except Exception as e:
-                            # Rollback del pagamento orfano se l'insert della scadenza fallisce
-                            if pag_id is not None:
-                                try:
-                                    supabase.table("pagamenti").delete().eq("id", pag_id).execute()
-                                except: pass
-                            st.error(f"Errore nella registrazione della scadenza: {e}")
-                            st.stop()
-                        
-                        msg = "Scadenza registrata!"
-                        if pag_id is not None:
-                            msg += " Pagamento registrato automaticamente nel mastro del fornitore."
-                        st.success(msg)
-                        st.rerun()
+                                # Rollback: elimino scadenze e pagamenti già creati
+                                for sid in scad_ids:
+                                    try: supabase.table("scadenze").delete().eq("id", sid).execute()
+                                    except: pass
+                                for pid in pag_ids:
+                                    if pid is not None:
+                                        try: supabase.table("pagamenti").delete().eq("id", pid).execute()
+                                        except: pass
+                                st.error(f"Errore durante la registrazione: {e}")
+                    else:
+                        st.error("Seleziona un fornitore e inserisci un importo valido.")
 
     try:
         res = supabase.table("scadenze").select("*").order("data_scadenza").execute()
@@ -1189,7 +1207,6 @@ def page_scadenze():
     oggi = datetime.date.today()
     df_scad['days_left'] = df_scad['data_scadenza_dt'].apply(lambda x: (x.date() - oggi).days if pd.notnull(x) else 9999)
 
-    # Promemoria Imminenti
     df_imminenti = df_scad[(df_scad['stato'] == 'Da Pagare') & (df_scad['days_left'] <= 15)].copy()
     if not df_imminenti.empty:
         st.warning("⚠️ **Attenzione: Scadenze Imminenti (entro 15 giorni)**")
@@ -1228,7 +1245,6 @@ def page_scadenze():
                             st.rerun()
                 with col_elimina:
                     if st.button("🗑️ Elimina", key=f"del_scad_{row['id']}", use_container_width=True):
-                        # Se la scadenza ha un pagamento collegato (creato automaticamente), eliminalo insieme a lei
                         pag_rif_id = row.get('pagamento_rif_id')
                         if pag_rif_id is not None and pd.notnull(pag_rif_id):
                             try:
@@ -1267,6 +1283,12 @@ def page_scadenze():
                     }
                     if cid: dati_pag["cantiere_id"] = cid
                     supabase.table("pagamenti").insert(dati_pag).execute()
+                else:
+                    # Pagamento già creato con la scadenza: aggiorno solo il cantiere se selezionato
+                    if cid:
+                        try:
+                            supabase.table("pagamenti").update({"cantiere_id": cid}).eq("id", int(pag_rif)).execute()
+                        except: pass
 
                 supabase.table("scadenze").update({"stato": "Pagato"}).eq("id", scad['id']).execute()
                 
