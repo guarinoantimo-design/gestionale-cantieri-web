@@ -1120,12 +1120,59 @@ def page_scadenze():
                 
                 if st.form_submit_button("Salva Scadenza"):
                     if beneficiario and importo > 0:
-                        supabase.table("scadenze").insert({
-                            "data_emissione": data_em.strftime('%Y-%m-%d'), "data_scadenza": data_sc.strftime('%Y-%m-%d'),
-                            "tipo": tipo_scad, "categoria_beneficiario": cat_benef, "beneficiario": beneficiario,
-                            "importo": importo, "note": note, "stato": "Da Pagare"
-                        }).execute()
-                        st.success("Scadenza registrata!"); st.rerun()
+                        pag_id = None
+                        # --- Se la scadenza è per un Fornitore, registra subito il pagamento nel mastro ---
+                        if cat_benef == "Fornitore":
+                            try:
+                                desc_pag = f"Pagamento scadenza ({tipo_scad})"
+                                if note:
+                                    desc_pag += f": {note}"
+                                res_pag = supabase.table("pagamenti").insert({
+                                    # Data pagamento = data emissione (default oggi) così è subito visibile nel mastro.
+                                    # Per usare la data della scadenza: sostituisci data_em.strftime('%Y-%m-%d') con data_sc.strftime('%Y-%m-%d')
+                                    "data": data_em.strftime('%Y-%m-%d'),
+                                    "tipo": "Fornitore",
+                                    "riferimento": beneficiario,
+                                    "importo": float(importo),
+                                    "descrizione": desc_pag
+                                }).execute()
+                                if res_pag.data:
+                                    pag_id = res_pag.data[0]['id']
+                                else:
+                                    st.warning("Pagamento creato ma ID non restituito: la scadenza non sarà collegata.")
+                            except Exception as e:
+                                st.error(f"Errore nella creazione del pagamento: {e}")
+                                st.stop()
+                        
+                        dati_scad = {
+                            "data_emissione": data_em.strftime('%Y-%m-%d'),
+                            "data_scadenza": data_sc.strftime('%Y-%m-%d'),
+                            "tipo": tipo_scad,
+                            "categoria_beneficiario": cat_benef,
+                            "beneficiario": beneficiario,
+                            "importo": importo,
+                            "note": note,
+                            "stato": "Da Pagare"
+                        }
+                        if pag_id is not None:
+                            dati_scad["pagamento_rif_id"] = pag_id
+                        
+                        try:
+                            supabase.table("scadenze").insert(dati_scad).execute()
+                        except Exception as e:
+                            # Rollback del pagamento orfano se l'insert della scadenza fallisce
+                            if pag_id is not None:
+                                try:
+                                    supabase.table("pagamenti").delete().eq("id", pag_id).execute()
+                                except: pass
+                            st.error(f"Errore nella registrazione della scadenza: {e}")
+                            st.stop()
+                        
+                        msg = "Scadenza registrata!"
+                        if pag_id is not None:
+                            msg += " Pagamento registrato automaticamente nel mastro del fornitore."
+                        st.success(msg)
+                        st.rerun()
 
     try:
         res = supabase.table("scadenze").select("*").order("data_scadenza").execute()
@@ -1134,7 +1181,6 @@ def page_scadenze():
 
     if df_scad.empty: st.info("Nessuna scadenza registrata."); return
 
-    # Calcolo sicuro delle date
     df_scad['data_scadenza_dt'] = pd.to_datetime(df_scad['data_scadenza'], errors='coerce')
     df_scad['data_emissione_dt'] = pd.to_datetime(df_scad['data_emissione'], errors='coerce')
     df_scad['data_scadenza_it'] = df_scad['data_scadenza_dt'].dt.strftime('%d/%m/%Y')
@@ -1160,7 +1206,6 @@ def page_scadenze():
     if df_vis.empty: st.info(f"Nessuna scadenza con stato '{filtro_stato}'.")
     else:
         for index, row in df_vis.iterrows():
-            # Dividiamo la riga in 3 colonne: Dati, Pulsante Paga, Pulsante Elimina
             col_dati, col_paga, col_elimina = st.columns([7, 1.5, 1.5])
             
             with col_dati:
@@ -1183,6 +1228,13 @@ def page_scadenze():
                             st.rerun()
                 with col_elimina:
                     if st.button("🗑️ Elimina", key=f"del_scad_{row['id']}", use_container_width=True):
+                        # Se la scadenza ha un pagamento collegato (creato automaticamente), eliminalo insieme a lei
+                        pag_rif_id = row.get('pagamento_rif_id')
+                        if pag_rif_id is not None and pd.notnull(pag_rif_id):
+                            try:
+                                supabase.table("pagamenti").delete().eq("id", int(pag_rif_id)).execute()
+                            except Exception as e:
+                                st.warning(f"Pagamento collegato non rimosso: {e}")
                         supabase.table("scadenze").delete().eq("id", row['id']).execute()
                         st.success("Scadenza eliminata!")
                         st.rerun()
@@ -1203,11 +1255,9 @@ def page_scadenze():
                 cid = cantiere_scelta[1] if cantiere_scelta[1] != 0 else None
                 data_pag = datetime.date.today().strftime('%Y-%m-%d')
                 
-                # Verifichiamo se questa scadenza è legata a un pagamento già registrato (postdatato)
                 pag_rif = scad.get('pagamento_rif_id')
                 
                 if not pag_rif or pd.isnull(pag_rif):
-                    # Se non è collegata, creiamo il pagamento ora
                     dati_pag = {
                         "data": data_pag,
                         "tipo": scad['categoria_beneficiario'],
@@ -1217,9 +1267,7 @@ def page_scadenze():
                     }
                     if cid: dati_pag["cantiere_id"] = cid
                     supabase.table("pagamenti").insert(dati_pag).execute()
-                # Altrimenti, il pagamento è già stato fatto in passato, non creiamo doppioni!
 
-                # Aggiorniamo lo stato della scadenza
                 supabase.table("scadenze").update({"stato": "Pagato"}).eq("id", scad['id']).execute()
                 
                 st.session_state.scadenza_da_pagare = None
