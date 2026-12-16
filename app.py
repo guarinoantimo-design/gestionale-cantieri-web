@@ -46,6 +46,70 @@ def scarica_excel(df, filename, key, sheet_name="Dati"):
         key=key
     )
 
+def genera_sottoconto(tipo_entita, nome_entita, data_ini, data_fin):
+    """Genera il sottoconto (mastro) per un soggetto: tutti i costi e tutti i pagamenti."""
+    movimenti = []
+    
+    if tipo_entita == "Fornitore":
+        res_f = supabase.table("costo_materiali").select("*").eq("fornitore", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_f.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": f"Fattura {r['documento'] or 'N/D'}",
+                "Dettaglio": f"Imp. € {r['imponibile']:,.2f} + IVA {r['iva']:.0f}%",
+                "Tipo": "Fattura",
+                "Dare": float(r['totale']),
+                "Avere": 0.0
+            })
+        tipo_pag = "Fornitore"
+    elif tipo_entita == "Operaio":
+        res_c = supabase.table("costo_manodopera").select("*").eq("operaio", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_c.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'] or "Lavoro in cantiere",
+                "Dettaglio": f"{r['ore']} ore x € {r['costo_orario']:,.2f}",
+                "Tipo": "Costo Personale",
+                "Dare": float(r['totale']),
+                "Avere": 0.0
+            })
+        tipo_pag = "Operaio"
+    else:
+        res_c = supabase.table("costo_amministrativo").select("*").eq("descrizione", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+        for r in res_c.data:
+            movimenti.append({
+                "Data": r['data'],
+                "Descrizione": r['descrizione'],
+                "Dettaglio": "",
+                "Tipo": "Costo Amministrativo",
+                "Dare": float(r['importo']),
+                "Avere": 0.0
+            })
+        tipo_pag = "Amministrativo"
+    
+    # Tutti i pagamenti per questo soggetto (specifici o generici, ora equivalenti)
+    res_p = supabase.table("pagamenti").select("*").eq("tipo", tipo_pag).eq("riferimento", nome_entita).gte("data", str(data_ini)).lte("data", str(data_fin)).execute()
+    for r in res_p.data:
+        movimenti.append({
+            "Data": r['data'],
+            "Descrizione": r['descrizione'] or "Pagamento",
+            "Dettaglio": "",
+            "Tipo": "Pagamento",
+            "Dare": 0.0,
+            "Avere": float(r['importo'])
+        })
+    
+    if not movimenti:
+        return pd.DataFrame()
+    
+    df = pd.DataFrame(movimenti)
+    df['Data_Obj'] = pd.to_datetime(df['Data'])
+    df = df.sort_values(['Data_Obj', 'Tipo']).reset_index(drop=True)
+    df['Saldo'] = (df['Dare'] - df['Avere']).cumsum()
+    df['Data_it'] = df['Data'].apply(formatta_data_italiana)
+    
+    return df
+
 # --- FUNZIONE PULSANTE TORNA ALLA HOME ---
 def torna_alla_home():
     if st.button("⬅️ Torna alla Home", key=f"home_btn_{st.session_state.get('current_page', '')}"):
@@ -407,78 +471,155 @@ def page_riepilogo():
     torna_alla_home()
     st.title("💸 Pagamenti e Riepilogo")
     
+    # === SEZIONE 1: REGISTRA NUOVO PAGAMENTO ===
     if not st.session_state.is_viewer:
-        with st.expander("➕ Registra Pagamento Generale (non legato a una singola fattura)"):
-            st.write("Usa questo modulo per acconti o pagamenti che non puoi associare a una fattura specifica.")
-            try:
-                df_operai = get_operai()
-                df_fornitori = get_fornitori()
-                res_cat = supabase.table("categorie_amministrative").select("nome").execute()
-                lista_categorie = [c['nome'] for c in res_cat.data]
-                df_cantieri = get_cantieri()
-            except: 
-                st.error("Errore anagrafica"); return
-                
-            opzioni_cantieri = [("Nessuno", 0)] + [(row['indirizzo'], row['id']) for _, row in df_cantieri.iterrows()]
-
-            with st.form("form_pag_generico"):
+        st.subheader("➕ Registra Nuovo Pagamento")
+        st.write("Scegli il tipo di costo a cui imputare il pagamento, poi inserisci i dettagli.")
+        
+        tipo_pagamento = st.radio(
+            "A quale tipo di costo verrà imputato?",
+            ["👷 Personale", "🏢 Fornitori", "📑 Amministrativo"],
+            horizontal=True, key="tipo_pagamento_top"
+        )
+        
+        if tipo_pagamento == "👷 Personale":
+            with st.form("form_pag_top_operaio", clear_on_submit=True):
                 col1, col2, col3 = st.columns(3)
-                g_data = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
-                g_tipo = col2.selectbox("Categoria", ["Operaio", "Fornitore", "Amministrativo"])
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+                try: lista_op = get_operai()['nome'].tolist()
+                except: lista_op = []
+                operaio_sel = col2.selectbox("Operaio", lista_op if lista_op else ["Nessuno"])
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo...")
                 
-                if g_tipo == "Operaio": g_lista = df_operai['nome'].tolist()
-                elif g_tipo == "Fornitore": g_lista = df_fornitori['nome'].tolist()
-                else: g_lista = lista_categorie
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if operaio_sel != "Nessuno" and importo > 0:
+                        supabase.table("pagamenti").insert({"data": data_p.strftime('%Y-%m-%d'), "tipo": "Operaio", "riferimento": operaio_sel, "importo": importo, "descrizione": descrizione or "Pagamento Generale"}).execute()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {operaio_sel}!"); st.rerun()
+                    else: st.error("Seleziona un operaio e inserisci un importo valido.")
+        
+        elif tipo_pagamento == "🏢 Fornitori":
+            with st.form("form_pag_top_fornitore", clear_on_submit=True):
+                col1, col2, col3 = st.columns(3)
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+                try: lista_forn = get_fornitori()['nome'].tolist()
+                except: lista_forn = []
+                fornitore_sel = col2.selectbox("Fornitore", lista_forn if lista_forn else ["Nessuno"])
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo fattura...")
                 
-                g_rif = col3.selectbox("Beneficiario", g_lista if g_lista else ["Nessuno"])
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if fornitore_sel != "Nessuno" and importo > 0:
+                        supabase.table("pagamenti").insert({"data": data_p.strftime('%Y-%m-%d'), "tipo": "Fornitore", "riferimento": fornitore_sel, "importo": importo, "descrizione": descrizione or "Pagamento Generale"}).execute()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {fornitore_sel}!"); st.rerun()
+                    else: st.error("Seleziona un fornitore e inserisci un importo valido.")
+        
+        else:
+            with st.form("form_pag_top_amministrativo", clear_on_submit=True):
+                col1, col2, col3 = st.columns(3)
+                data_p = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY")
+                try: lista_cat = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                except: lista_cat = []
+                categoria_sel = col2.selectbox("Categoria", lista_cat if lista_cat else ["Nessuna"])
+                importo = col3.number_input("Importo (€)", min_value=0.01, step=10.0)
+                descrizione = st.text_input("Descrizione (opzionale)", placeholder="Es. Acconto, Saldo...")
                 
-                col4, col5 = st.columns(2)
-                g_cantiere = col4.selectbox("Cantiere (opzionale)", opzioni_cantieri, format_func=lambda x: x[0])
-                g_importo = col5.number_input("Importo (€)", min_value=0.01, step=10.0)
-                g_desc = st.text_input("Descrizione / Metodo")
-                
-                if st.form_submit_button("Salva Pagamento Generale"):
-                    if g_rif != "Nessuno" and g_importo > 0:
-                        dati_pag = {
-                            "data": g_data.strftime('%Y-%m-%d'), 
-                            "tipo": g_tipo, 
-                            "riferimento": g_rif, 
-                            "importo": g_importo, 
-                            "descrizione": g_desc or "Pagamento Generale"
-                        }
-                        if g_cantiere[1] != 0: dati_pag["cantiere_id"] = g_cantiere[1]
-                        supabase.table("pagamenti").insert(dati_pag).execute()
-                        st.success("Pagamento registrato!"); st.rerun()
+                if st.form_submit_button("💶 Salva Pagamento", type="primary"):
+                    if categoria_sel != "Nessuna" and importo > 0:
+                        supabase.table("pagamenti").insert({"data": data_p.strftime('%Y-%m-%d'), "tipo": "Amministrativo", "riferimento": categoria_sel, "importo": importo, "descrizione": descrizione or "Pagamento Generale"}).execute()
+                        st.success(f"Pagamento di € {importo:,.2f} registrato per {categoria_sel}!"); st.rerun()
+                    else: st.error("Seleziona una categoria e inserisci un importo valido.")
 
-        with st.expander("🔍 Visualizza ed Elimina Pagamenti Generali (Acconti / Slegati da Fatture)"):
-            st.write("Qui puoi vedere e cancellare i pagamenti che non sono collegati a una specifica fattura.")
+    st.divider()
+
+        # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
+    if not st.session_state.is_viewer:
+        with st.expander("🔍 Visualizza ed Elimina Pagamenti", expanded=True):
             try:
-                res_pag_gen = supabase.table("pagamenti").select("*").is_("costo_rif_id", "null").execute()
-                df_pag_gen = pd.DataFrame(res_pag_gen.data)
+                res_pag = supabase.table("pagamenti").select("*").order("data", desc=True).execute()
+                df_pag = pd.DataFrame(res_pag.data)
                 
-                if df_pag_gen.empty:
-                    st.info("Nessun pagamento generale registrato.")
+                if df_pag.empty:
+                    st.info("Nessun pagamento registrato.")
                 else:
-                    df_pag_gen['data_it'] = pd.to_datetime(df_pag_gen['data']).dt.strftime('%d/%m/%Y')
-                    st.dataframe(df_pag_gen[['id', 'data_it', 'tipo', 'riferimento', 'importo', 'descrizione']].rename(columns={
-                        'data_it': 'Data', 'tipo': 'Tipo', 'riferimento': 'Beneficiario', 'importo': 'Importo (€)', 'descrizione': 'Descrizione'
-                    }), use_container_width=True)
+                    df_pag['data_obj'] = pd.to_datetime(df_pag['data'])
                     
-                    col_del1, col_del2 = st.columns(2)
-                    id_da_eliminare = col_del1.selectbox("Seleziona ID Pagamento da eliminare", df_pag_gen['id'].tolist(), key="del_pag_gen")
-                    if col_del2.button("🗑️ Elimina Pagamento Selezionato", type="primary", use_container_width=True):
-                        supabase.table("pagamenti").delete().eq("id", id_da_eliminare).execute()
-                        st.success("Pagamento eliminato con successo!")
-                        st.rerun()
+                    # --- FILTRI ---
+                    col_f1, col_f2 = st.columns(2)
+                    data_ini_f = col_f1.date_input("Dal", value=datetime.date.today().replace(month=1, day=1), format="DD/MM/YYYY", key="pagf_data_ini")
+                    data_fin_f = col_f2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="pagf_data_fin")
+                    
+                    col_f3, col_f4, col_f5 = st.columns(3)
+                    tipo_f = col_f3.selectbox("Tipo", ["Tutti", "Operaio", "Fornitore", "Amministrativo"], key="pagf_tipo")
+                    
+                    # Filtro beneficiario dinamico in base al tipo
+                    if tipo_f == "Operaio":
+                        try: lista_benef = ["Tutti"] + get_operai()['nome'].tolist()
+                        except: lista_benef = ["Tutti"]
+                    elif tipo_f == "Fornitore":
+                        try: lista_benef = ["Tutti"] + get_fornitori()['nome'].tolist()
+                        except: lista_benef = ["Tutti"]
+                    elif tipo_f == "Amministrativo":
+                        try: lista_benef = ["Tutti"] + [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                        except: lista_benef = ["Tutti"]
+                    else:
+                        lista_benef = ["Tutti"]
+                    
+                    benef_f = col_f4.selectbox("Beneficiario", lista_benef, key="pagf_benef")
+                    testo_f = col_f5.text_input("Cerca descrizione", placeholder="Es. saldo, assegno...", key="pagf_testo")
+                    
+                    # --- APPLICAZIONE FILTRI ---
+                    df_pag = df_pag[(df_pag['data_obj'].dt.date >= data_ini_f) & (df_pag['data_obj'].dt.date <= data_fin_f)]
+                    
+                    if tipo_f != "Tutti":
+                        df_pag = df_pag[df_pag['tipo'] == tipo_f]
+                    
+                    if benef_f != "Tutti":
+                        df_pag = df_pag[df_pag['riferimento'] == benef_f]
+                    
+                    if testo_f:
+                        df_pag = df_pag[df_pag['descrizione'].fillna("").str.contains(testo_f, case=False, na=False)]
+                    
+                    df_pag = df_pag.sort_values('data_obj', ascending=False).reset_index(drop=True)
+                    
+                    if df_pag.empty:
+                        st.info("Nessun pagamento trovato con i filtri selezionati.")
+                    else:
+                        st.markdown(f"**{len(df_pag)} pagamenti trovati** — Totale filtrato: **€ {df_pag['importo'].sum():,.2f}**")
+                        
+                        # Intestazione della tabella
+                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                        col_h1.markdown("**Data**")
+                        col_h2.markdown("**Tipo**")
+                        col_h3.markdown("**Beneficiario**")
+                        col_h4.markdown("**Descrizione**")
+                        col_h5.markdown("**Importo (€)**")
+                        col_h6.markdown("**Az.**")
+                        st.divider()
+                        
+                        # Una riga per ogni pagamento, con pulsante di eliminazione
+                        for _, row in df_pag.iterrows():
+                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                            col_1.write(formatta_data_italiana(row['data']))
+                            col_2.write(str(row['tipo']))
+                            col_3.write(str(row['riferimento']))
+                            col_4.write(str(row['descrizione'] or ""))
+                            col_5.write(f"€ {float(row['importo']):,.2f}")
+                            with col_6:
+                                if st.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
+                                    supabase.table("scadenze").delete().eq("pagamento_rif_id", row['id']).execute()
+                                    supabase.table("pagamenti").delete().eq("id", row['id']).execute()
+                                    st.success(f"Pagamento ID {row['id']} eliminato!")
+                                    st.rerun()
             except Exception as e:
                 st.error(f"Errore nel recupero dei pagamenti: {e}")
 
     st.divider()
 
-    st.subheader("📋 Pagamenti Specifici")
-    st.write("Qui vedi i costi con il loro Totale (Imponibile + IVA) per permetterti di saldare l'intera fattura.")
+    # === SEZIONE 3: COSTI DEL PERIODO ===
+    st.subheader("📋 Costi del Periodo")
+    st.write("Elenco dei costi del periodo. Usa il pulsante '💶 Paga' per registrare rapidamente un pagamento sul soggetto. Per il saldo, consulta 'Stampe → Sottoconti'.")
 
-    # --- FILTRI ---
     col_d1, col_d2 = st.columns(2)
     data_inizio_report = col_d1.date_input("Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="data_inizio_report")
     data_fine_report = col_d2.date_input("Al", value=datetime.date.today(), format="DD/MM/YYYY", key="data_fine_report")
@@ -491,7 +632,6 @@ def page_riepilogo():
     filtro_cantiere = col_r1.selectbox("Seleziona Cantiere", opzioni_cantieri, key="filtro_cantiere_report")
     filtro_descrizione = col_r2.text_input("Cerca nella Descrizione", placeholder="Es. massetto, fattura...", key="filtro_desc_report")
     
-    # Nuova riga di filtri: Tipologia e Nome
     col_f1, col_f2 = st.columns(2)
     filtro_tipologia = col_f1.selectbox("Tipologia Costo", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="filtro_tipologia_report")
     
@@ -509,10 +649,8 @@ def page_riepilogo():
         except: lista_cat = ["Tutte le categorie"]
         filtro_specifico = col_f2.selectbox("Seleziona Categoria", lista_cat, key="filtro_categoria_report")
 
-    # --- CARICAMENTO DATI ---
     costi_list = []
     try:
-        # Personale
         if filtro_tipologia in ["Tutti", "Personale"]:
             res = supabase.table("costo_manodopera").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
@@ -520,274 +658,76 @@ def page_riepilogo():
                 if filtro_tipologia == "Personale" and filtro_specifico != "Tutti gli operai" and r['operaio'] != filtro_specifico: continue
                 desc = r['operaio'] + " " + (r['descrizione'] or "")
                 if filtro_descrizione and filtro_descrizione.lower() not in desc.lower(): continue
-                costi_list.append({"ID_Unico": f"M-{r['id']}", "Tipo": "Personale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['operaio'], "Descrizione": desc, "Imponibile": float(r['totale']), "Aliquota_IVA": 0.0, "Importo": float(r['totale'])})
+                costi_list.append({"Data": r['data'], "Tipo": "Personale", "Soggetto": r['operaio'], "Descrizione": desc, "Importo": float(r['totale'])})
                 
-        # Materiale
         if filtro_tipologia in ["Tutti", "Materiale"]:
             res = supabase.table("costo_materiali").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
             for r in res.data:
                 if filtro_cantiere != "Tutti i cantieri" and str(r['cantiere_id']) != filtro_cantiere.split(" - ")[0]: continue
                 if filtro_tipologia == "Materiale" and filtro_specifico != "Tutti i fornitori" and r['fornitore'] != filtro_specifico: continue
                 if filtro_descrizione and filtro_descrizione.lower() not in r['fornitore'].lower(): continue
-                costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Tipo": "Materiale", "Data": r['data'], "cantiere_id": r['cantiere_id'], "Rif": r['fornitore'], "Descrizione": r['fornitore'], "Imponibile": float(r['imponibile']), "Aliquota_IVA": float(r['iva']), "Importo": float(r['totale'])})
+                desc = r['fornitore'] + (f" - Doc. {r['documento']}" if r['documento'] else "")
+                costi_list.append({"Data": r['data'], "Tipo": "Materiale", "Soggetto": r['fornitore'], "Descrizione": desc, "Importo": float(r['totale'])})
                 
-        # Amministrativo
         if filtro_tipologia in ["Tutti", "Amministrativo"]:
-            if filtro_cantiere == "Tutti i cantieri":
-                res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
-                for r in res.data:
-                    if filtro_tipologia == "Amministrativo" and filtro_specifico != "Tutte le categorie" and r['descrizione'] != filtro_specifico: continue
-                    if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
-                    costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Tipo": "Amministrativo", "Data": r['data'], "cantiere_id": None, "Rif": r['descrizione'], "Descrizione": r['descrizione'], "Imponibile": float(r['importo']), "Aliquota_IVA": 0.0, "Importo": float(r['importo'])})
-            else:
-                # Se c'è un cantiere specifico, i costi amministrativi generali non si applicano, mostriamo solo la quota ripartita (se f_tipo è "Tutti" o "Amministrativo")
-                cid_selezionato = int(filtro_cantiere.split(" - ")[0])
-                ripartizione = calcola_quote_amministrative(str(data_inizio_report), str(data_fine_report), includi_esterne=True)
-                quota_amm_cantiere = ripartizione['quote'].get(cid_selezionato, 0.0)
-                if quota_amm_cantiere > 0:
-                    costi_list.append({"ID_Unico": "Amm-Rip", "Tipo": "Amm. Ripartito", "Data": str(data_fine_report), "cantiere_id": cid_selezionato, "Rif": "Quota Amm.", "Descrizione": "Quota costi amministrativi (calcolata su ore)", "Imponibile": float(quota_amm_cantiere), "Aliquota_IVA": 0.0, "Importo": float(quota_amm_cantiere)})
-                    
+            res = supabase.table("costo_amministrativo").select("*").gte("data", str(data_inizio_report)).lte("data", str(data_fine_report)).execute()
+            for r in res.data:
+                if filtro_tipologia == "Amministrativo" and filtro_specifico != "Tutte le categorie" and r['descrizione'] != filtro_specifico: continue
+                if filtro_descrizione and filtro_descrizione.lower() not in r['descrizione'].lower(): continue
+                costi_list.append({"Data": r['data'], "Tipo": "Amministrativo", "Soggetto": r['descrizione'], "Descrizione": r['descrizione'], "Importo": float(r['importo'])})
     except Exception as e: st.error(f"Errore caricamento costi: {e}")
 
-    if not costi_list: st.info("Nessun costo trovato con i filtri selezionati.")
+    if not costi_list:
+        st.info("Nessun costo trovato con i filtri selezionati.")
     else:
-        df_report = pd.DataFrame(costi_list)
-        cant_map = {r['id']: r['indirizzo'] for r in df_cantieri.to_dict('records')} if not df_cantieri.empty else {}
+        df_costi = pd.DataFrame(costi_list).sort_values("Data", ascending=False).reset_index(drop=True)
+        df_costi['idx'] = df_costi.index
         
-        try:
-            res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
-            df_pag_rif = pd.DataFrame(res_pag_rif.data)
-            if not df_pag_rif.empty: pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict()
-            else: pagato_dict = {}
-        except: pagato_dict = {}
-            
-        df_report['CantiereNome'] = df_report['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
-        df_report['Data_Obj'] = pd.to_datetime(df_report['Data'])
-        df_report = df_report.sort_values(by='Data_Obj', ascending=False)
+        st.markdown(f"### Totale Costi: **€ {df_costi['Importo'].sum():,.2f}**")
         
-        df_report['Pagato'] = df_report['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
-        df_report['Saldo'] = df_report['Importo'] - df_report['Pagato']
+        if 'paga_da_costo' not in st.session_state: st.session_state.paga_da_costo = None
         
-        totale_importo = df_report['Importo'].sum()
-        totale_pagato = df_report['Pagato'].sum()
-        totale_saldo = totale_importo - totale_pagato
-
-        st.markdown(f"### Totali: **€ {totale_importo:,.2f}** (Costi c/IVA) | **€ {totale_pagato:,.2f}** (Pagato) | **€ {totale_saldo:,.2f}** (Saldo)")
-        
-        if not st.session_state.is_viewer:
-            with st.expander("⚡ Azione Rapida: Salda i sospesi per questo periodo"):
-                df_da_saldare = df_report[df_report['Saldo'] > 0.01]
-                if df_da_saldare.empty:
-                    st.success("Tutti i pagamenti di questo periodo sono già stati saldati!")
-                else:
-                    # NUOVO: Riepilogo sospesi per beneficiario
-                    beneficiari = df_da_saldare['Rif'].unique()
-                    
-                    if len(beneficiari) == 1:
-                        st.write(f"Per **{beneficiari[0]}** ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
-                    else:
-                        st.write(f"Ci sono **{len(df_da_saldare)}** pagamenti in sospeso per un totale di **€ {df_da_saldare['Saldo'].sum():,.2f}**.")
-                        df_beneficiari = df_da_saldare.groupby('Rif')['Saldo'].agg(['count', 'sum']).reset_index()
-                        df_beneficiari.columns = ['Beneficiario', 'N. Pagamenti', 'Totale Sospeso (€)']
-                        st.dataframe(df_beneficiari.style.format({'Totale Sospeso (€)': '€ {:,.2f}'}), use_container_width=True, hide_index=True)
-                        
-                    st.divider()
-                    tipo_saldo = st.radio("Modalità di Saldo", ["Immediato", "Postdatato (Singola Scadenza)", "Personalizzato (Date e Importi Manuali)"], horizontal=True, key="rapido_tipo_saldo")
-                    
-                    data_scad_rapida = datetime.date.today()
-                    tipo_titolo_rapido = "Assegno"
-                    scadenze_manuali = []
-                    totale_assegnato = 0.0
-                    
-                    if tipo_saldo == "Immediato":
-                        data_pag_imm = st.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key="rapido_data_imm")
-                        
-                    elif tipo_saldo == "Postdatato (Singola Scadenza)":
-                        col_r1, col_r2 = st.columns(2)
-                        data_scad_rapida = col_r1.date_input("Data Scadenza Unica", datetime.date.today() + datetime.timedelta(days=30), key="rapido_data_scad")
-                        tipo_titolo_rapido = col_r2.selectbox("Tipo Titolo", get_metodi_pagamento(), key="rapido_tipo_titolo")
-                    
-                    elif tipo_saldo == "Personalizzato (Date e Importi Manuali)":
-                        st.write("Inserisci le date e gli importi delle tue rate.")
-                        num_scadenze = st.number_input("Numero di rate", min_value=1, max_value=12, value=2, key="rapido_num_rate_man")
-                        
-                        for i in range(int(num_scadenze)):
-                            col_d, col_a = st.columns(2)
-                            d_scad = col_d.date_input(f"Data Scadenza {i+1}", datetime.date.today() + datetime.timedelta(days=30*(i+1)), key=f"rap_data_{i}")
-                            
-                            rem_amount = df_da_saldare['Saldo'].sum() - totale_assegnato
-                            if rem_amount < 0: rem_amount = 0
-                            default_amt = round(rem_amount / (int(num_scadenze) - i), 2) if int(num_scadenze) - i > 0 else 0
-                            if default_amt < 0.01: default_amt = 0.01
-                            
-                            imp_scad = col_a.number_input(f"Importo {i+1} (€)", min_value=0.01, value=default_amt, step=10.0, key=f"rap_imp_{i}")
-                            scadenze_manuali.append((d_scad, imp_scad))
-                            totale_assegnato += imp_scad
-                            
-                        st.info(f"Totale da pagare: **€ {df_da_saldare['Saldo'].sum():,.2f}** | Totale rate inserite: **€ {totale_assegnato:,.2f}**")
-                        tipo_titolo_rapido = st.selectbox("Tipo Titolo", get_metodi_pagamento(), key="rapido_tipo_titolo_man")
-
-                    if st.button("💶 Salda Tutte le Fatture", type="primary", key="rapido_btn_salda"):
-                        with st.spinner("Registrazione dei pagamenti in corso..."):
-                            if tipo_saldo == "Immediato":
-                                for _, r in df_da_saldare.iterrows():
-                                    tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
-                                    dati_pag = {"data": data_pag_imm.strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": r['Rif'], "importo": r['Saldo'], "descrizione": "Saldo fattura (Azione Rapida)", "costo_rif_id": r['ID_Unico']}
-                                    if pd.notnull(r['cantiere_id']): dati_pag["cantiere_id"] = int(r['cantiere_id'])
-                                    supabase.table("pagamenti").insert(dati_pag).execute()
-                                    
-                            elif tipo_saldo == "Postdatato (Singola Scadenza)":
-                                for _, r in df_da_saldare.iterrows():
-                                    tipo_pag = 'Operaio' if r['Tipo'] == 'Personale' else ('Fornitore' if r['Tipo'] == 'Materiale' else 'Amministrativo')
-                                    dati_pag = {"data": datetime.date.today().strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": r['Rif'], "importo": r['Saldo'], "descrizione": "Saldo fattura (Azione Rapida)", "costo_rif_id": r['ID_Unico']}
-                                    if pd.notnull(r['cantiere_id']): dati_pag["cantiere_id"] = int(r['cantiere_id'])
-                                    res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
-                                    
-                                    if res_pag.data:
-                                        id_nuovo_pag = res_pag.data[0]['id']
-                                        supabase.table("scadenze").insert({
-                                            "data_emissione": datetime.date.today().strftime('%Y-%m-%d'),
-                                            "data_scadenza": data_scad_rapida.strftime('%Y-%m-%d'),
-                                            "tipo": tipo_titolo_rapido,
-                                            "categoria_beneficiario": tipo_pag,
-                                            "beneficiario": r['Rif'],
-                                            "importo": r['Saldo'],
-                                            "note": f"Saldo fattura {r['Tipo']} - {r['Descrizione']}",
-                                            "stato": "Da Pagare",
-                                            "pagamento_rif_id": id_nuovo_pag
-                                        }).execute()
-
-                            elif tipo_saldo == "Personalizzato (Date e Importi Manuali)":
-                                if totale_assegnato <= 0:
-                                    st.error("Inserisci almeno una rata.")
-                                else:
-                                    pool_fatture = []
-                                    for _, r in df_da_saldare.iterrows():
-                                        pool_fatture.append({'ID_Unico': r['ID_Unico'], 'Rif': r['Rif'], 'Tipo': r['Tipo'], 'cantiere_id': r['cantiere_id'], 'Saldo': r['Saldo']})
-                                        
-                                    rate_ordinate = sorted(scadenze_manuali, key=lambda x: x[0])
-                                    
-                                    for d_scad, imp_scad in rate_ordinate:
-                                        rimanente_rata = imp_scad
-                                        while rimanente_rata > 0.01 and pool_fatture:
-                                            fattura = pool_fatture[0]
-                                            importo_pagato = min(rimanente_rata, fattura['Saldo'])
-                                            
-                                            if importo_pagato > 0:
-                                                tipo_pag = 'Operaio' if fattura['Tipo'] == 'Personale' else ('Fornitore' if fattura['Tipo'] == 'Materiale' else 'Amministrativo')
-                                                dati_pag = {"data": datetime.date.today().strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": fattura['Rif'], "importo": importo_pagato, "descrizione": "Saldo fattura (Azione Rapida Pers.)", "costo_rif_id": fattura['ID_Unico']}
-                                                if pd.notnull(fattura['cantiere_id']): dati_pag["cantiere_id"] = int(fattura['cantiere_id'])
-                                                
-                                                res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
-                                                
-                                                if res_pag.data:
-                                                    id_nuovo_pag = res_pag.data[0]['id']
-                                                    supabase.table("scadenze").insert({
-                                                        "data_emissione": datetime.date.today().strftime('%Y-%m-%d'),
-                                                        "data_scadenza": d_scad.strftime('%Y-%m-%d'),
-                                                        "tipo": tipo_titolo_rapido,
-                                                        "categoria_beneficiario": tipo_pag,
-                                                        "beneficiario": fattura['Rif'],
-                                                        "importo": importo_pagato,
-                                                        "note": f"Saldo fattura {fattura['Tipo']} - {fattura['ID_Unico']}",
-                                                        "stato": "Da Pagare",
-                                                        "pagamento_rif_id": id_nuovo_pag
-                                                    }).execute()
-                                            
-                                            fattura['Saldo'] -= importo_pagato
-                                            rimanente_rata -= importo_pagato
-                                            if fattura['Saldo'] <= 0.01: pool_fatture.pop(0)
-                        
-                        st.success(f"Tutti i {len(df_da_saldare)} pagamenti sono stati saldati con successo!")
-                        st.rerun()
-
-        st.divider()
-
-        if 'paga_costo_attivo' not in st.session_state: st.session_state.paga_costo_attivo = None
-        
-        for index, row in df_report.iterrows():
-            id_unico = row['ID_Unico']
-            pagato = row['Pagato']
-            saldo = row['Saldo']
-            
-            col_info, col_saldo, col_paga, col_annulla = st.columns([6, 2, 1.5, 1.5])
-            
+        for _, row in df_costi.iterrows():
+            col_info, col_btn = st.columns([8, 2])
             with col_info:
-                if row['Tipo'] == 'Materiale':
-                    st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Imp: € {row['Imponibile']:,.2f} + IVA {row['Aliquota_IVA']:.0f}% | **Totale: € {row['Importo']:,.2f}**")
-                else:
-                    st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['CantiereNome']} | {row['Descrizione']} | Importo: **€ {row['Importo']:,.2f}**")
-            with col_saldo:
-                st.markdown(f"Pagato: € {pagato:,.2f} | **Saldo: € {saldo:,.2f}**")
-            
-            if not st.session_state.is_viewer:
-                with col_paga:
-                    if saldo > 0.01: 
-                        if st.button("💶 Paga", key=f"btn_paga_{id_unico}", use_container_width=True):
-                            st.session_state.paga_costo_attivo = id_unico
-                            st.rerun()
-                with col_annulla:
-                    if pagato > 0:
-                        if st.button("❌ Annulla", key=f"btn_ann_{id_unico}", use_container_width=True):
-                            res_pags = supabase.table("pagamenti").select("id").eq("costo_rif_id", id_unico).execute()
-                            for p in res_pags.data:
-                                supabase.table("scadenze").delete().eq("pagamento_rif_id", p['id']).execute()
-                            supabase.table("pagamenti").delete().eq("costo_rif_id", id_unico).execute()
-                            st.success("Pagamento e relative scadenze annullati con successo!")
-                            st.rerun()
-
-            if not st.session_state.is_viewer and st.session_state.paga_costo_attivo == id_unico:
-                st.markdown(f"#### 💶 Pagamento per: {row['Descrizione']}")
-                
-                col_p1 = st.columns(1)[0]
-                p_data = col_p1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY", key=f"p_data_{id_unico}")
-                
-                p_tipo_scad = "Assegno"
-                if p_data > datetime.date.today():
-                    st.info(f"📅 La data inserita ({p_data.strftime('%d/%m/%Y')}) è nel futuro. Verrà creata una scadenza in 'Scadenze'.")
-                    p_tipo_scad = st.selectbox("Tipo Titolo Emesso", get_metodi_pagamento(), key=f"p_tipo_{id_unico}")
-                
-                with st.form(f"form_paga_{id_unico}"):
-                    col_imp, col_desc = st.columns(2)
-                    p_importo = col_imp.number_input("Importo (€)", min_value=0.01, max_value=saldo, value=saldo, step=1.0, key=f"p_imp_{id_unico}")
-                    p_desc = col_desc.text_input("Descrizione / Metodo", key=f"p_desc_{id_unico}")
-                    
-                    st.markdown("---")
-                    col_btn1, col_btn2 = st.columns(2)
-                    if col_btn1.form_submit_button("Conferma Pagamento", type="primary"):
-                        if row['Tipo'] == 'Personale': tipo_pag = 'Operaio'
-                        elif row['Tipo'] == 'Materiale': tipo_pag = 'Fornitore'
-                        else: tipo_pag = 'Amministrativo'
-                            
-                        dati_pag = {"data": p_data.strftime('%Y-%m-%d'), "tipo": tipo_pag, "riferimento": row['Rif'], "importo": p_importo, "descrizione": p_desc or f"Saldo fattura {row['Tipo']}", "costo_rif_id": id_unico}
-                        if pd.notnull(row['cantiere_id']): dati_pag["cantiere_id"] = int(row['cantiere_id'])
-                        
-                        res_pag = supabase.table("pagamenti").insert(dati_pag).execute()
-                        
-                        if p_data > datetime.date.today() and res_pag.data:
-                            id_nuovo_pag = res_pag.data[0]['id']
-                            supabase.table("scadenze").insert({
-                                "data_emissione": datetime.date.today().strftime('%Y-%m-%d'),
-                                "data_scadenza": p_data.strftime('%Y-%m-%d'),
-                                "tipo": p_tipo_scad,
-                                "categoria_beneficiario": tipo_pag,
-                                "beneficiario": row['Rif'],
-                                "importo": p_importo,
-                                "note": f"Saldo fattura {row['Tipo']} - {row['Descrizione']}",
-                                "stato": "Da Pagare",
-                                "pagamento_rif_id": id_nuovo_pag
-                            }).execute()
-                            st.success(f"Pagamento registrato e scadenza creata per il giorno {p_data.strftime('%d/%m/%Y')}!")
-                        else:
-                            st.success("Pagamento registrato con successo!")
-                            
-                        st.session_state.paga_costo_attivo = None
+                st.markdown(f"**{row['Tipo']}** | {formatta_data_italiana(row['Data'])} | {row['Soggetto']} | {row['Descrizione']} | **€ {row['Importo']:,.2f}**")
+            with col_btn:
+                if not st.session_state.is_viewer:
+                    if st.button("💶 Paga", key=f"btn_paga_idx_{row['idx']}", use_container_width=True):
+                        st.session_state.paga_da_costo = row.to_dict()
                         st.rerun()
-                    if col_btn2.form_submit_button("Annulla"):
-                        st.session_state.paga_costo_attivo = None
-                        st.rerun()
+        
+        if not st.session_state.is_viewer and st.session_state.paga_da_costo is not None:
+            costo_sel = st.session_state.paga_da_costo
             st.divider()
-
+            st.markdown(f"#### 💶 Pagamento Rapido per: {costo_sel['Soggetto']}")
+            st.caption(f"Costo di riferimento: {costo_sel['Descrizione']} - € {costo_sel['Importo']:,.2f}")
+            
+            tipo_pag_map = {"Personale": "Operaio", "Materiale": "Fornitore", "Amministrativo": "Amministrativo"}
+            tipo_pag = tipo_pag_map.get(costo_sel['Tipo'], "Amministrativo")
+            
+            with st.form(f"form_pag_rapido_{costo_sel['idx']}"):
+                col_r1, col_r2 = st.columns(2)
+                p_data = col_r1.date_input("Data Pagamento", datetime.date.today(), format="DD/MM/YYYY")
+                p_importo = col_r2.number_input("Importo (€)", min_value=0.01, value=float(costo_sel['Importo']), step=10.0)
+                p_desc = st.text_input("Descrizione (opzionale)", placeholder="Es. Saldo, Acconto...")
+                
+                col_b1, col_b2 = st.columns(2)
+                if col_b1.form_submit_button("💶 Conferma Pagamento", type="primary"):
+                    dati_pag = {
+                        "data": p_data.strftime('%Y-%m-%d'),
+                        "tipo": tipo_pag,
+                        "riferimento": costo_sel['Soggetto'],
+                        "importo": p_importo,
+                        "descrizione": p_desc or f"Pagamento per {costo_sel['Tipo']}"
+                    }
+                    supabase.table("pagamenti").insert(dati_pag).execute()
+                    st.session_state.paga_da_costo = None
+                    st.success(f"Pagamento di € {p_importo:,.2f} registrato per {costo_sel['Soggetto']}!")
+                    st.rerun()
+                if col_b2.form_submit_button("Annulla"):
+                    st.session_state.paga_da_costo = None
+                    st.rerun()
 def page_utenti():
     torna_alla_home()
     st.title("👤 Gestione Utenti")
@@ -1514,9 +1454,9 @@ def page_stampe():
     torna_alla_home()
     st.title("🖨️ Stampe e Report Personalizzati")
     
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
         "📄 Costi per Cantiere", "👷 Costi per Operaio", "💸 Pagamenti", 
-        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi"
+        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi", "📑 Estratti Conto"
     ])
     
     try: df_cantieri = get_cantieri()
@@ -1658,7 +1598,7 @@ def page_stampe():
     # --- TAB 2: COSTI PER OPERAIO ---
     with tab2:
         st.subheader("Genera Report Costi per Operaio")
-        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8), dei costi e dei pagamenti per ogni singolo operaio.")
+        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8) e dei costi per ogni singolo operaio. Non include i pagamenti: per quelli usa la scheda 'Pagamenti' o gli 'Estratti Conto'.")
         
         with st.container():
             col_o1, col_o2 = st.columns(2)
@@ -1672,139 +1612,166 @@ def page_stampe():
             
             o_filtro_operaio = st.selectbox("Seleziona Operaio", opzioni_operai, key="o_filtro_operaio")
             
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
-            btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
-            
-            if btn_pdf_op or btn_excel_op:
-                try:
-                    query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
-                    if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
-                    res_man = query_man.execute()
-                    df_man = pd.DataFrame(res_man.data)
-
-                    query_pag_spec = supabase.table("pagamenti").select("*").not_.is_("costo_rif_id", "null")
-                    if o_filtro_operaio != "Tutti gli operai": query_pag_spec = query_pag_spec.eq("riferimento", o_filtro_operaio)
-                    res_pag_spec = query_pag_spec.execute()
-                    df_pag_spec = pd.DataFrame(res_pag_spec.data)
-
-                    query_pag_gen = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").is_("costo_rif_id", "null").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
-                    if o_filtro_operaio != "Tutti gli operai": query_pag_gen = query_pag_gen.eq("riferimento", o_filtro_operaio)
-                    res_pag_gen = query_pag_gen.execute()
-                    df_pag_gen = pd.DataFrame(res_pag_gen.data)
-
-                    if df_man.empty and df_pag_gen.empty:
-                        st.warning("Nessun costo o pagamento trovato.")
-                    else:
-                        costi_ids = []
-                        if not df_man.empty:
-                            for r in res_man.data: costi_ids.append(f"M-{r['id']}")
-                            df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
-                            df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
-                            df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(Ore_Totali=('ore', 'sum'), Costo_Totale=('totale', 'sum')).reset_index()
-                        else:
-                            df_raggruppato = pd.DataFrame(columns=['operaio', 'cantiere_id', 'CantiereNome', 'Ore_Totali', 'Costo_Totale'])
-
-                        pag_dict = {}
-                        if not df_pag_spec.empty:
-                            for _, r in df_pag_spec.iterrows():
-                                if r['costo_rif_id'] in costi_ids: 
-                                    cid = int(r['cantiere_id']) if pd.notnull(r['cantiere_id']) else 0
-                                    pag_dict[(r['riferimento'], cid)] = pag_dict.get((r['riferimento'], cid), 0.0) + float(r['importo'])
-
-                        pag_gen_dict = {}
-                        if not df_pag_gen.empty:
-                            for _, r in df_pag_gen.iterrows():
-                                pag_gen_dict[r['riferimento']] = pag_gen_dict.get(r['riferimento'], 0.0) + float(r['importo'])
-                            for op, tot_gen in pag_gen_dict.items():
-                                if op not in df_raggruppato['operaio'].tolist():
-                                    df_raggruppato = pd.concat([df_raggruppato, pd.DataFrame([{'operaio': op, 'cantiere_id': 0, 'CantiereNome': "Generale", 'Ore_Totali': 0.0, 'Costo_Totale': 0.0}])], ignore_index=True)
-
-                        df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
+            # ============================================================
+            # FASE 1: caricamento dati filtrati
+            # ============================================================
+            try:
+                query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
+                if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
+                res_man = query_man.execute()
+                df_man = pd.DataFrame(res_man.data)
+                
+                if df_man.empty:
+                    st.warning("Nessun costo trovato con i filtri selezionati.")
+                else:
+                    df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
+                    df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
+                    
+                    df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(
+                        Ore_Totali=('ore', 'sum'),
+                        Costo_Totale=('totale', 'sum')
+                    ).reset_index()
+                    df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
+                    
+                    # ============================================================
+                    # FASE 2: ANTEPRIMA RISULTATI (prima della stampa)
+                    # ============================================================
+                    st.markdown("### 🔍 Anteprima Risultati")
+                    st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
+                    
+                    tot_ore = float(df_raggruppato['Ore_Totali'].sum())
+                    tot_giorni = tot_ore / 8.0
+                    tot_costo = float(df_raggruppato['Costo_Totale'].sum())
+                    
+                    col_m1, col_m2, col_m3 = st.columns(3)
+                    col_m1.metric("Ore Totali", f"{tot_ore:,.1f}")
+                    col_m2.metric("Giorni Equivalenti (ore/8)", f"{tot_giorni:,.1f}")
+                    col_m3.metric("Costo Totale", f"€ {tot_costo:,.2f}")
+                    
+                    df_prev = df_raggruppato.copy()
+                    df_prev['Giorni'] = df_prev['Ore_Totali'] / 8.0
+                    df_prev_vis = df_prev[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].copy()
+                    df_prev_vis.columns = ['Operaio', 'Cantiere', 'Ore', 'Giorni (8h)', 'Costo (€)']
+                    
+                    st.dataframe(
+                        df_prev_vis.style.format({
+                            'Ore': '{:,.1f}',
+                            'Giorni (8h)': '{:,.1f}',
+                            'Costo (€)': '€ {:,.2f}'
+                        }),
+                        use_container_width=True,
+                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
+                    )
+                    
+                    st.divider()
+                    
+                    # ============================================================
+                    # FASE 3: STAMPA (PDF / Excel)
+                    # ============================================================
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
+                    btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
+                    
+                    if btn_pdf_op:
+                        filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
+                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                        elements = []
+                        styles = getSampleStyleSheet()
+                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
                         
-                        if btn_pdf_op:
-                            filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
-                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                            elements = []
-                            styles = getSampleStyleSheet()
-                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                            
-                            def intestazione_pagina_operaio(canvas, doc):
-                                canvas.saveState()
-                                canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                canvas.drawString(30, 20, f"Riepilogo Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
-                                canvas.restoreState()
+                        def intestazione_pagina_operaio(canvas, doc):
+                            canvas.saveState()
+                            canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                            canvas.drawString(30, 20, f"Riepilogo Costi Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
+                            canvas.restoreState()
 
-                            elements.append(Paragraph(f"Riepilogo Costi e Pagamenti per Operaio", styles['Title']))
-                            elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
-                            elements.append(Spacer(1, 12))
-                            
-                            data_rows = [["Operaio", "Cantiere", "Ore", "Giorni", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
-                            grand_total_ore, grand_total_giorni, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
-                            operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0, 0.0
-                            
-                            for _, r in df_raggruppato.iterrows():
-                                op = r['operaio']
-                                cid = r['cantiere_id']
-                                ore = float(r['Ore_Totali'])
-                                giorni = ore / 8.0
-                                
-                                if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0: pagato = pag_gen_dict.get(op, 0.0)
-                                else: pagato = pag_dict.get((op, cid), 0.0)
-                                saldo = float(r['Costo_Totale']) - pagato
-
-                                if operaio_corrente is not None and op != operaio_corrente:
-                                    data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                    data_rows.append(["", "", "", "", "", "", ""])
-                                    subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
-                                
-                                if op != operaio_corrente: operaio_corrente = op
-                                
-                                subtotale_ore += ore; subtotale_giorni += giorni; subtotale_costo += float(r['Costo_Totale'])
-                                subtotale_pagato += pagato; subtotale_saldo += saldo
-                                grand_total_ore += ore; grand_total_giorni += giorni; grand_total_costo += float(r['Costo_Totale'])
-                                grand_total_pagato += pagato; grand_total_saldo += saldo
-                                
-                                data_rows.append([Paragraph(str(op), style_cell), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(f"{ore:,.1f}", style_num), Paragraph(f"{giorni:,.1f}", style_num), Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), Paragraph(f"{pagato:,.2f}", style_num), Paragraph(f"{saldo:,.2f}", style_num)])
-                            
-                            if operaio_corrente is not None:
-                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                data_rows.append(["", "", "", "", "", "", ""])
-                            
-                            if o_filtro_operaio == "Tutti gli operai":
-                                data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
-                            
-                            t = Table(data_rows, colWidths=[170, 140, 45, 45, 75, 75, 75], repeatRows=1)
-                            style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 9), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]
-                            for i, row in enumerate(data_rows):
-                                if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE ASSOLUTO":
-                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
-                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-                                elif row[0] == "TOTALE GENERALE ASSOLUTO":
-                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
-                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-
-                            t.setStyle(TableStyle(style_cmds)); elements.append(t)
-                            
-                            doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
-                            st.success(f"PDF generato con successo!")
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
+                        elements.append(Paragraph("Riepilogo Costi per Operaio", styles['Title']))
+                        elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
+                        elements.append(Spacer(1, 12))
                         
-                        if btn_excel_op:
-                            df_excel_op = df_raggruppato.copy()
-                            df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0
-                            df_excel_op['Pagato'] = df_excel_op.apply(lambda r: pag_gen_dict.get(r['operaio'], 0.0) if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0 else pag_dict.get((r['operaio'], r['cantiere_id']), 0.0), axis=1)
-                            df_excel_op['Saldo'] = df_excel_op['Costo_Totale'] - df_excel_op['Pagato']
-                            df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Giorni': 'Giorni (8h)', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
+                        data_rows = [["Operaio", "Cantiere", "Ore", "Giorni (8h)", "Costo (€)"]]
+                        grand_total_ore, grand_total_giorni, grand_total_costo = 0.0, 0.0, 0.0
+                        operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo = None, 0.0, 0.0, 0.0
+                        
+                        for _, r in df_raggruppato.iterrows():
+                            op = r['operaio']
+                            ore = float(r['Ore_Totali'])
+                            giorni = ore / 8.0
                             
-                            scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
-                            st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            # Chiudi il subtotale dell'operaio precedente
+                            if operaio_corrente is not None and op != operaio_corrente:
+                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
+                                data_rows.append(["", "", "", "", ""])
+                                subtotale_ore, subtotale_giorni, subtotale_costo = 0.0, 0.0, 0.0
+                            
+                            if op != operaio_corrente: operaio_corrente = op
+                            
+                            subtotale_ore += ore; subtotale_giorni += giorni; subtotale_costo += float(r['Costo_Totale'])
+                            grand_total_ore += ore; grand_total_giorni += giorni; grand_total_costo += float(r['Costo_Totale'])
+                            
+                            data_rows.append([
+                                Paragraph(str(op), style_cell),
+                                Paragraph(str(r['CantiereNome']), style_cell),
+                                Paragraph(f"{ore:,.1f}", style_num),
+                                Paragraph(f"{giorni:,.1f}", style_num),
+                                Paragraph(f"{r['Costo_Totale']:,.2f}", style_num)
+                            ])
+                        
+                        if operaio_corrente is not None:
+                            data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
+                            data_rows.append(["", "", "", "", ""])
+                        
+                        if o_filtro_operaio == "Tutti gli operai":
+                            data_rows.append(["TOTALE GENERALE", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}"])
+                        
+                        t = Table(data_rows, colWidths=[180, 170, 60, 70, 90], repeatRows=1)
+                        style_cmds = [
+                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                            ('FONTSIZE', (0, 0), (-1, 0), 9),
+                            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))
+                        ]
+                        for i, row in enumerate(data_rows):
+                            if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE":
+                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
+                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
+                            elif row[0] == "TOTALE GENERALE":
+                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
+                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
 
+                        t.setStyle(TableStyle(style_cmds))
+                        elements.append(t)
+                        
+                        doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
+                        st.success("PDF generato con successo!")
+                        with open(filename, "rb") as f:
+                            st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
+                    
+                    if btn_excel_op:
+                        df_excel_op = df_raggruppato.copy()
+                        df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0
+                        df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].rename(
+                            columns={
+                                'operaio': 'Operaio',
+                                'CantiereNome': 'Cantiere',
+                                'Ore_Totali': 'Ore',
+                                'Giorni': 'Giorni (8h)',
+                                'Costo_Totale': 'Costo (€)'
+                            }
+                        )
+                        scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
+                        st.success("Excel generato con successo!")
+            except Exception as e:
+                st.error(f"Errore: {e}")
     # --- TAB 3: PAGAMENTI ---
     with tab3:
         st.subheader("Genera Report Pagamenti")
+        st.write("Riepilogo dei pagamenti per destinatario (operaio, fornitore, categoria amministrativa). Per il dettaglio cronologico usa gli 'Estratti Conto'.")
+        
         with st.container():
             col_p1, col_p2 = st.columns(2)
             p_data_ini = col_p1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="p_st_data_ini")
@@ -1812,7 +1779,9 @@ def page_stampe():
             col_p3, col_p4 = st.columns(2)
             p_tipo = col_p3.selectbox("Categoria Pagamento", ["Tutti", "Operai", "Fornitori", "Amministrativi"], key="p_st_tipo")
             
-            filtro_specifico = "Tutti"; cantiere_filtro = 0
+            filtro_specifico = "Tutti"
+            cantiere_filtro = 0
+            cantiere_label = "Tutti"
             if p_tipo == "Operai":
                 try: lista_op = ["Tutti gli operai"] + get_operai()['nome'].tolist()
                 except: lista_op = ["Tutti gli operai"]
@@ -1823,69 +1792,201 @@ def page_stampe():
                 filtro_specifico = col_p4.selectbox("Seleziona Fornitore", lista_forn, key="p_st_sel_forn")
                 cantiere_filtro_nome = st.selectbox("Filtra per Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="p_st_cant_forn")
                 cantiere_filtro = cantiere_filtro_nome[1]
+                cantiere_label = cantiere_filtro_nome[0]
             elif p_tipo == "Amministrativi":
                 try: lista_cat = ["Tutte le categorie"] + [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
                 except: lista_cat = ["Tutte le categorie"]
                 filtro_specifico = col_p4.selectbox("Seleziona Categoria", lista_cat, key="p_st_sel_cat")
 
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_pag = col_btn1.button("💸 Genera PDF Pagamenti", type="primary", use_container_width=True)
-            btn_excel_pag = col_btn2.button("📊 Genera Excel Pagamenti", type="secondary", use_container_width=True)
-
-            if btn_pdf_pag or btn_excel_pag:
-                try:
-                    tipo_db = "Tutti"
-                    if p_tipo == "Operai": tipo_db = "Operaio"
-                    elif p_tipo == "Fornitori": tipo_db = "Fornitore"
-                    elif p_tipo == "Amministrativi": tipo_db = "Amministrativo"
+            # ============================================================
+            # FASE 1: caricamento dati filtrati
+            # ============================================================
+            try:
+                tipo_db = "Tutti"
+                if p_tipo == "Operai": tipo_db = "Operaio"
+                elif p_tipo == "Fornitori": tipo_db = "Fornitore"
+                elif p_tipo == "Amministrativi": tipo_db = "Amministrativo"
+                
+                query = supabase.table("pagamenti").select("*").gte("data", str(p_data_ini)).lte("data", str(p_data_fin))
+                if tipo_db != "Tutti": query = query.eq("tipo", tipo_db)
+                if cantiere_filtro != 0: query = query.eq("cantiere_id", cantiere_filtro)
+                
+                res = query.execute()
+                df_pag = pd.DataFrame(res.data)
+                if not df_pag.empty and filtro_specifico not in ["Tutti", "Tutti gli operai", "Tutti i fornitori", "Tutte le categorie"]:
+                    df_pag = df_pag[df_pag['riferimento'] == filtro_specifico]
+                
+                if df_pag.empty:
+                    st.warning("Nessun pagamento trovato con i filtri selezionati.")
+                else:
+                    # ============================================================
+                    # FASE 2: riepilogo + anteprima
+                    # ============================================================
+                    ordine_tipi = {'Operaio': 0, 'Fornitore': 1, 'Amministrativo': 2}
                     
-                    query = supabase.table("pagamenti").select("*").gte("data", str(p_data_ini)).lte("data", str(p_data_fin))
-                    if tipo_db != "Tutti": query = query.eq("tipo", tipo_db)
-                    if cantiere_filtro != 0: query = query.eq("cantiere_id", cantiere_filtro)
+                    df_rie = df_pag.groupby(['tipo', 'riferimento']).agg(
+                        N_Pagamenti=('importo', 'count'),
+                        Totale=('importo', 'sum')
+                    ).reset_index()
+                    df_rie['_ordine'] = df_rie['tipo'].map(ordine_tipi).fillna(99)
+                    df_rie = df_rie.sort_values(['_ordine', 'Totale'], ascending=[True, False]).drop('_ordine', axis=1).reset_index(drop=True)
                     
-                    res = query.execute()
-                    df_pag = pd.DataFrame(res.data)
-                    if not df_pag.empty and filtro_specifico not in ["Tutti", "Tutti gli operai", "Tutti i fornitori", "Tutte le categorie"]:
-                        df_pag = df_pag[df_pag['riferimento'] == filtro_specifico]
+                    # Totali per categoria (dai dati filtrati)
+                    tot_per_tipo = df_pag.groupby('tipo')['importo'].sum().to_dict()
+                    n_per_tipo = df_pag.groupby('tipo')['importo'].count().to_dict()
+                    tot_op = float(tot_per_tipo.get('Operaio', 0.0))
+                    tot_forn = float(tot_per_tipo.get('Fornitore', 0.0))
+                    tot_amm = float(tot_per_tipo.get('Amministrativo', 0.0))
+                    tot_gen = float(df_pag['importo'].sum())
+                    n_pag_gen = len(df_pag)
                     
-                    if df_pag.empty: st.warning("Nessun pagamento trovato.")
+                    st.markdown("### 🔍 Anteprima Risultati")
+                    st.caption("Riepilogo dei pagamenti per destinatario. Verifica i dati prima di generare il PDF.")
+                    
+                    if p_tipo == "Tutti":
+                        cm1, cm2 = st.columns(2)
+                        cm1.metric("N° Pagamenti", f"{n_pag_gen}")
+                        cm2.metric("Totale Generale", f"€ {tot_gen:,.2f}")
+                        cm3, cm4, cm5 = st.columns(3)
+                        cm3.metric("Operai", f"€ {tot_op:,.2f}")
+                        cm4.metric("Fornitori", f"€ {tot_forn:,.2f}")
+                        cm5.metric("Amministrativi", f"€ {tot_amm:,.2f}")
                     else:
-                        df_pag = df_pag.sort_values("data")
-                        if btn_pdf_pag:
+                        cm1, cm2 = st.columns(2)
+                        cm1.metric("N° Pagamenti", f"{n_pag_gen}")
+                        cm2.metric("Totale Generale", f"€ {tot_gen:,.2f}")
+                    
+                    df_prev_vis = df_rie.copy()
+                    df_prev_vis.columns = ['Tipo', 'Destinatario', 'N° Pagamenti', 'Totale (€)']
+                    
+                    st.dataframe(
+                        df_prev_vis.style.format({
+                            'N° Pagamenti': '{:,.0f}',
+                            'Totale (€)': '€ {:,.2f}'
+                        }),
+                        use_container_width=True,
+                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
+                    )
+                    
+                    st.divider()
+                    
+                    # ============================================================
+                    # FASE 3: STAMPA (PDF / Excel)
+                    # ============================================================
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_pag = col_btn1.button("💸 Genera PDF Pagamenti", type="primary", use_container_width=True)
+                    btn_excel_pag = col_btn2.button("📊 Genera Excel Pagamenti", type="secondary", use_container_width=True)
+                    
+                    # Etichette per i totali di categoria
+                    label_tipo = {
+                        'Operaio': 'Totale Operai',
+                        'Fornitore': 'Totale Fornitori',
+                        'Amministrativo': 'Totale Amministrativi'
+                    }
+                    tipi_presenti = sorted(df_rie['tipo'].unique().tolist(), key=lambda x: ordine_tipi.get(x, 99))
+                    
+                    if btn_pdf_pag:
+                        try:
                             filename = f"Report_Pagamenti_{datetime.date.today()}.pdf"
                             doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
                             elements = []
                             styles = getSampleStyleSheet()
                             style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
                             
                             def intestazione_pagina_pagamenti(canvas, doc):
                                 canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                canvas.drawString(30, 20, f"Report Pagamenti dal {formatta_data_italiana(p_data_ini)} al {formatta_data_italiana(p_data_fin)} | Filtro: {p_tipo} - {filtro_specifico} | Pagina {doc.page}")
+                                filtro_txt = f"{p_tipo} - {filtro_specifico}"
+                                if cantiere_filtro != 0: filtro_txt += f" - Cantiere: {cantiere_label}"
+                                canvas.drawString(30, 20, f"Report Pagamenti dal {formatta_data_italiana(p_data_ini)} al {formatta_data_italiana(p_data_fin)} | {filtro_txt} | Pagina {doc.page}")
                                 canvas.restoreState()
 
-                            elements.append(Paragraph(f"Report Pagamenti: {p_tipo} - {filtro_specifico}", styles['Title']))
+                            elements.append(Paragraph("Report Pagamenti", styles['Title']))
+                            filtro_header = f"Filtro: {p_tipo} - {filtro_specifico}"
+                            if cantiere_filtro != 0: filtro_header += f" | Cantiere: {cantiere_label}"
+                            elements.append(Paragraph(filtro_header, styles['Normal']))
                             elements.append(Spacer(1, 12))
                             
-                            data_rows = [["Data", "Tipo", "Destinatario", "Descrizione", "Importo (€)"]]
-                            for _, r in df_pag.iterrows():
-                                data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['tipo']), style_cell), Paragraph(str(r['riferimento']), style_cell), Paragraph(str(r['descrizione'] or ""), style_cell), f"{r['importo']:,.2f}"])
-                            data_rows.append(["", "", "", "TOTALE GENERALE", f"{df_pag['importo'].sum():,.2f}"])
+                            data_rows = [["Tipo", "Destinatario", "N° Pagamenti", "Totale (€)"]]
+                            style_cmds = [
+                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                ('FONTSIZE', (0, 0), (-1, 0), 9),
+                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))
+                            ]
                             
-                            t = Table(data_rows, colWidths=[70, 80, 150, 250, 80], repeatRows=1)
-                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            # Dettaglio raggruppato per tipo (con subtotale inline)
+                            for tipo_corrente in tipi_presenti:
+                                df_t = df_rie[df_rie['tipo'] == tipo_corrente]
+                                for _, r in df_t.iterrows():
+                                    data_rows.append([
+                                        Paragraph(str(r['tipo']), style_cell),
+                                        Paragraph(str(r['riferimento']), style_cell),
+                                        Paragraph(f"{int(r['N_Pagamenti'])}", style_num),
+                                        Paragraph(f"{r['Totale']:,.2f}", style_num)
+                                    ])
+                                
+                                # Subtotali inline solo se il filtro è "Tutti" (altrimenti sarebbero ridondanti)
+                                if p_tipo == "Tutti":
+                                    label_cat = label_tipo.get(tipo_corrente, f'Totale {tipo_corrente}')
+                                    n_cat = int(n_per_tipo.get(tipo_corrente, 0))
+                                    tot_cat = float(tot_per_tipo.get(tipo_corrente, 0.0))
+                                    data_rows.append([label_cat, "", f"{n_cat}", f"€ {tot_cat:,.2f}"])
+                                    idx = len(data_rows) - 1
+                                    style_cmds.append(('BACKGROUND', (0, idx), (-1, idx), colors.HexColor("#EAECEE")))
+                                    style_cmds.append(('FONTNAME', (0, idx), (-1, idx), 'Helvetica-Bold'))
+                            
+                            # Riga vuota separatrice prima del totale generale
+                            if p_tipo == "Tutti":
+                                data_rows.append(["", "", "", ""])
+                            
+                            # Totale generale
+                            data_rows.append(["TOTALE GENERALE", "", f"{n_pag_gen}", f"€ {tot_gen:,.2f}"])
+                            grand_idx = len(data_rows) - 1
+                            style_cmds.append(('BACKGROUND', (0, grand_idx), (-1, grand_idx), colors.HexColor("#D5F4E6")))
+                            style_cmds.append(('FONTNAME', (0, grand_idx), (-1, grand_idx), 'Helvetica-Bold'))
+                            
+                            t = Table(data_rows, colWidths=[140, 260, 100, 110], repeatRows=1)
+                            t.setStyle(TableStyle(style_cmds))
                             elements.append(t)
                             doc.build(elements, onFirstPage=intestazione_pagina_pagamenti, onLaterPages=intestazione_pagina_pagamenti)
-                            st.success(f"PDF generato!")
+                            st.success("PDF generato!")
                             with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Pagamenti", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_pagamenti")
-                        
-                        if btn_excel_pag:
-                            df_excel_pag = df_pag.copy()
-                            df_excel_pag['data'] = pd.to_datetime(df_excel_pag['data']).dt.strftime('%d/%m/%Y')
-                            df_excel_pag = df_excel_pag[['data', 'tipo', 'riferimento', 'descrizione', 'importo']].rename(columns={'data':'Data', 'tipo':'Tipo', 'riferimento':'Destinatario', 'descrizione':'Descrizione', 'importo':'Importo (€)'})
+                        except Exception as e:
+                            st.error(f"Errore PDF: {e}")
+                    
+                    if btn_excel_pag:
+                        try:
+                            df_excel_pag = df_rie.copy()
+                            df_excel_pag.columns = ['Tipo', 'Destinatario', 'N° Pagamenti', 'Totale (€)']
                             
+                            righe_agg = []
+                            if p_tipo == "Tutti":
+                                for tipo_corrente in tipi_presenti:
+                                    label_cat = label_tipo.get(tipo_corrente, f'Totale {tipo_corrente}')
+                                    righe_agg.append({
+                                        'Tipo': label_cat,
+                                        'Destinatario': '',
+                                        'N° Pagamenti': int(n_per_tipo.get(tipo_corrente, 0)),
+                                        'Totale (€)': float(tot_per_tipo.get(tipo_corrente, 0.0))
+                                    })
+                            righe_agg.append({
+                                'Tipo': 'TOTALE GENERALE',
+                                'Destinatario': '',
+                                'N° Pagamenti': n_pag_gen,
+                                'Totale (€)': tot_gen
+                            })
+                            
+                            df_excel_pag = pd.concat([df_excel_pag, pd.DataFrame(righe_agg)], ignore_index=True)
                             scarica_excel(df_excel_pag, f"Report_Pagamenti_{datetime.date.today()}.xlsx", "xl_pagamenti", "Pagamenti")
-                            st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            st.success("Excel generato con successo!")
+                        except Exception as e:
+                            st.error(f"Errore Excel: {e}")
+            except Exception as e:
+                st.error(f"Errore: {e}")
 
     # --- TAB 4: LIQUIDITÀ CANTIERE ---
     with tab4:
@@ -1970,30 +2071,82 @@ def page_stampe():
     # --- TAB 5: INCASSI ---
     with tab5:
         st.subheader("Genera Report Incassi")
+        st.write("Riepilogo degli incassi (fatture) nel periodo selezionato. Verifica l'anteprima prima di generare il PDF.")
+        
         with st.container():
             col_i1, col_i2 = st.columns(2)
             i_data_ini = col_i1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="i_data_ini")
             i_data_fin = col_i2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="i_data_fin")
             i_cantiere_nome = st.selectbox("Seleziona Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="i_cantiere_sel")
             
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
-            btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
-
-            if btn_pdf_inc or btn_excel_inc:
-                try:
-                    query = supabase.table("incassi").select("*").gte("data", str(i_data_ini)).lte("data", str(i_data_fin))
-                    if i_cantiere_nome[1] != 0: query = query.eq("cantiere_id", i_cantiere_nome[1])
+            try:
+                query = supabase.table("incassi").select("*").gte("data", str(i_data_ini)).lte("data", str(i_data_fin))
+                if i_cantiere_nome[1] != 0: query = query.eq("cantiere_id", i_cantiere_nome[1])
+                
+                res_inc = query.execute()
+                df_inc = pd.DataFrame(res_inc.data)
+                
+                if df_inc.empty:
+                    st.warning("Nessun incasso trovato con i filtri selezionati.")
+                else:
+                    df_inc['cantiere_id'] = df_inc['cantiere_id'].apply(lambda x: x if pd.notnull(x) else 0)
+                    df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
+                    df_inc = df_inc.sort_values(by="data").reset_index(drop=True)
                     
-                    res_inc = query.execute()
-                    df_inc = pd.DataFrame(res_inc.data)
+                    # Calcolo IVA in euro per riga (il campo 'iva' nel DB è l'aliquota %)
+                    df_inc['imponibile'] = df_inc['imponibile'].astype(float)
+                    df_inc['iva_aliquota'] = df_inc['iva'].astype(float)
+                    df_inc['totale'] = df_inc['totale'].astype(float)
+                    df_inc['iva_euro'] = df_inc['totale'] - df_inc['imponibile']
                     
-                    if df_inc.empty: st.warning("Nessun incasso trovato.")
-                    else:
-                        df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
-                        df_inc = df_inc.sort_values(by="data")
-                        
-                        if btn_pdf_inc:
+                    tot_imp = float(df_inc['imponibile'].sum())
+                    tot_iva = float(df_inc['iva_euro'].sum())
+                    tot_tot = float(df_inc['totale'].sum())
+                    n_fatture = len(df_inc)
+                    iva_media = (tot_iva / tot_imp * 100) if tot_imp > 0 else 0.0
+                    
+                    # ============================================================
+                    # ANTEPRIMA
+                    # ============================================================
+                    st.markdown("### 🔍 Anteprima Risultati")
+                    st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
+                    
+                    col_m1, col_m2 = st.columns(2)
+                    col_m1.metric("N° Fatture/Incassi", f"{n_fatture}")
+                    col_m2.metric("Totale Generale", f"€ {tot_tot:,.2f}")
+                    
+                    col_m3, col_m4, col_m5 = st.columns(3)
+                    col_m3.metric("Totale Imponibile", f"€ {tot_imp:,.2f}")
+                    col_m4.metric("Totale IVA", f"€ {tot_iva:,.2f}")
+                    col_m5.metric("IVA Media (ponderata)", f"{iva_media:.1f}%")
+                    
+                    df_prev = df_inc.copy()
+                    df_prev['Data_it'] = df_prev['data'].apply(formatta_data_italiana)
+                    df_prev_vis = df_prev[['Data_it', 'CantiereNome', 'fattura', 'imponibile', 'iva_aliquota', 'iva_euro', 'totale']].copy()
+                    df_prev_vis.columns = ['Data', 'Cantiere', 'N. Fattura', 'Imponibile (€)', 'IVA (%)', 'IVA (€)', 'Totale (€)']
+                    
+                    st.dataframe(
+                        df_prev_vis.style.format({
+                            'Imponibile (€)': '€ {:,.2f}',
+                            'IVA (%)': '{:,.1f}',
+                            'IVA (€)': '€ {:,.2f}',
+                            'Totale (€)': '€ {:,.2f}'
+                        }),
+                        use_container_width=True,
+                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
+                    )
+                    
+                    st.divider()
+                    
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
+                    btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
+                    
+                    # ============================================================
+                    # PDF
+                    # ============================================================
+                    if btn_pdf_inc:
+                        try:
                             filename = f"Report_Incassi_{datetime.date.today()}.pdf"
                             doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
                             elements = []
@@ -2009,29 +2162,77 @@ def page_stampe():
                             elements.append(Paragraph(f"Report Incassi: {i_cantiere_nome[0]}", styles['Title']))
                             elements.append(Spacer(1, 12))
                             
-                            data_rows = [["Data", "Cantiere", "N. Fattura", "Imponibile (€)", "IVA (%)", "Totale (€)"]]
-                            tot_imp, tot_iva, tot_tot = 0.0, 0.0, 0.0
+                            data_rows = [["Data", "Cantiere", "N. Fattura", "Imponibile (€)", "IVA (%)", "IVA (€)", "Totale (€)"]]
                             for _, r in df_inc.iterrows():
-                                data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(str(r['fattura']), style_cell), Paragraph(f"{r['imponibile']:,.2f}", style_num), Paragraph(f"{r['iva']:,.1f}", style_num), Paragraph(f"{r['totale']:,.2f}", style_num)])
-                                tot_imp += float(r['imponibile']); tot_iva += float(r['iva']); tot_tot += float(r['totale'])
-                                
-                            data_rows.append(["", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", f"€ {tot_iva:,.1f}", f"€ {tot_tot:,.2f}"])
+                                data_rows.append([
+                                    formatta_data_italiana(r['data']),
+                                    Paragraph(str(r['CantiereNome']), style_cell),
+                                    Paragraph(str(r['fattura']), style_cell),
+                                    Paragraph(f"{r['imponibile']:,.2f}", style_num),
+                                    Paragraph(f"{r['iva_aliquota']:,.1f}", style_num),
+                                    Paragraph(f"{r['iva_euro']:,.2f}", style_num),
+                                    Paragraph(f"{r['totale']:,.2f}", style_num)
+                                ])
                             
-                            t = Table(data_rows, colWidths=[70, 150, 100, 90, 70, 90], repeatRows=1)
-                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            # Riga totali: sotto IVA (%) metto la media ponderata, senza simbolo €
+                            data_rows.append([
+                                "", "", "TOTALE GENERALE",
+                                f"€ {tot_imp:,.2f}",
+                                f"{iva_media:,.1f}%",
+                                f"€ {tot_iva:,.2f}",
+                                f"€ {tot_tot:,.2f}"
+                            ])
+                            
+                            t = Table(data_rows, colWidths=[65, 140, 90, 85, 55, 75, 85], repeatRows=1)
+                            t.setStyle(TableStyle([
+                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")),
+                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                                ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                                ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#D5F4E6"))
+                            ]))
                             elements.append(t)
                             doc.build(elements, onFirstPage=intestazione_pagina_incassi, onLaterPages=intestazione_pagina_incassi)
-                            st.success(f"PDF generato con successo!")
+                            st.success("PDF generato con successo!")
                             with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Incassi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_incassi")
-                        
-                        if btn_excel_inc:
+                        except Exception as e:
+                            st.error(f"Errore PDF: {e}")
+                    
+                    # ============================================================
+                    # EXCEL
+                    # ============================================================
+                    if btn_excel_inc:
+                        try:
                             df_excel_inc = df_inc.copy()
                             df_excel_inc['data'] = pd.to_datetime(df_excel_inc['data']).dt.strftime('%d/%m/%Y')
-                            df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].rename(columns={'data':'Data', 'CantiereNome':'Cantiere', 'fattura':'N. Fattura', 'imponibile':'Imponibile (€)', 'iva':'IVA (%)', 'totale':'Totale (€)'})
-                            
+                            df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva_aliquota', 'iva_euro', 'totale']].rename(
+                                columns={
+                                    'data': 'Data',
+                                    'CantiereNome': 'Cantiere',
+                                    'fattura': 'N. Fattura',
+                                    'imponibile': 'Imponibile (€)',
+                                    'iva_aliquota': 'IVA (%)',
+                                    'iva_euro': 'IVA (€)',
+                                    'totale': 'Totale (€)'
+                                }
+                            )
+                            # Riga totali anche nell'Excel
+                            riga_tot = pd.DataFrame([{
+                                'Data': '', 'Cantiere': '', 'N. Fattura': 'TOTALE GENERALE',
+                                'Imponibile (€)': tot_imp, 'IVA (%)': iva_media,
+                                'IVA (€)': tot_iva, 'Totale (€)': tot_tot
+                            }])
+                            df_excel_inc = pd.concat([df_excel_inc, riga_tot], ignore_index=True)
                             scarica_excel(df_excel_inc, f"Report_Incassi_{datetime.date.today()}.xlsx", "xl_incassi", "Incassi")
-                            st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            st.success("Excel generato con successo!")
+                        except Exception as e:
+                            st.error(f"Errore Excel: {e}")
+            except Exception as e:
+                st.error(f"Errore: {e}")
 
     # --- TAB 6: SCADENZE ---
     with tab6:
@@ -2042,7 +2243,7 @@ def page_stampe():
             sc_data_fin = col_sc2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sc_data_fin")
             col_sc3, col_sc4 = st.columns(2)
             sc_stato = col_sc3.selectbox("Stato Scadenza", ["Tutti", "Da Pagare", "Pagato"], key="sc_stato_sel")
-            sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti", "Assegno", "Ri.Ba.", "Effetto", "Bonifico", "Contanti", "Altro"], key="sc_tipo_sel")
+            sc_tipo = col_sc4.selectbox("Tipo Scadenza", ["Tutti"] + get_metodi_pagamento(), key="sc_tipo_sel")
             
             col_btn1, col_btn2 = st.columns(2)
             btn_pdf_scad = col_btn1.button("📅 Genera PDF Scadenze", type="primary", use_container_width=True)
@@ -2101,179 +2302,403 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
-            # --- TAB 7: REGISTRO GENERALE COSTI ---
+        # --- TAB 7: REGISTRO GENERALE COSTI (SEMPLIFICATO) ---
     with tab7:
         st.subheader("Registro Generale dei Costi")
-        st.write("Visualizza tutti i costi distinguendo Cantiere, Tipologia, Data, IVA e Stato di Pagamento (con scorporo proporzionale di Imponibile e IVA).")
+        st.write("Elenco di tutti i costi del periodo. Per il saldo per soggetto, consulta la scheda 'Sottoconti'.")
         
         with st.container():
             col_c1, col_c2 = st.columns(2)
             c_data_ini = col_c1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="c_data_ini")
             c_data_fin = col_c2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="c_data_fin")
             
-            col_c3, col_c4, col_c5, col_c6 = st.columns(4)
+            col_c3, col_c4, col_c5 = st.columns(3)
             c_cantiere = col_c3.selectbox("Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="c_cant_sel")
             c_tipologia = col_c4.selectbox("Tipologia", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="c_tipo_sel")
             
-            # Il filtro Fornitore ha senso solo se stiamo guardando i materiali o tutti i costi
+            # Filtro specifico dinamico in base alla tipologia (stessa UX del filtro Fornitore per Materiale)
+            c_fornitore = "Tutti i fornitori"
+            c_operaio = "Tutti gli operai"
+            c_categoria = "Tutte le categorie"
+            
             if c_tipologia in ["Tutti", "Materiale"]:
                 try: lista_fornitori = ["Tutti i fornitori"] + get_fornitori()['nome'].tolist()
                 except: lista_fornitori = ["Tutti i fornitori"]
                 c_fornitore = col_c5.selectbox("Fornitore", lista_fornitori, key="c_forn_sel")
-            else:
-                c_fornitore = "Tutti i fornitori"
-                col_c5.info("Filtro Fornitore non attivo per questa tipologia.")
-
-            c_stato_pag = col_c6.selectbox("Stato Pagamento", ["Tutti", "Da Pagare", "Parziale", "Pagato"], key="c_stato_sel")
-            
+            elif c_tipologia == "Personale":
+                try: lista_operai = ["Tutti gli operai"] + get_operai()['nome'].tolist()
+                except: lista_operai = ["Tutti gli operai"]
+                c_operaio = col_c5.selectbox("Operaio", lista_operai, key="c_op_sel")
+            elif c_tipologia == "Amministrativo":
+                try:
+                    res_cat = supabase.table("categorie_amministrative").select("nome").execute()
+                    lista_categorie_amm = ["Tutte le categorie"] + [c['nome'] for c in res_cat.data]
+                except:
+                    lista_categorie_amm = ["Tutte le categorie"]
+                c_categoria = col_c5.selectbox("Categoria", lista_categorie_amm, key="c_cat_sel")
+        
         try:
             costi_list = []
-            # Fetch Personale
+            
             if c_tipologia in ["Tutti", "Personale"]:
                 q_man = supabase.table("costo_manodopera").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 if c_cantiere[1] != 0: q_man = q_man.eq("cantiere_id", c_cantiere[1])
+                if c_operaio != "Tutti gli operai": q_man = q_man.eq("operaio", c_operaio)
                 res_man = q_man.execute()
                 for r in res_man.data:
                     tot = float(r['totale'])
-                    costi_list.append({"ID_Unico": f"M-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Personale", "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""), "Imponibile": tot, "IVA": 0.0, "Totale": tot})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"),
+                        "Tipologia": "Personale",
+                        "Descrizione": r['operaio'] + " " + (r['descrizione'] or ""),
+                        "Imponibile": tot, "IVA": 0.0, "Totale": tot
+                    })
             
-            # Fetch Materiali
             if c_tipologia in ["Tutti", "Materiale"]:
                 q_mat = supabase.table("costo_materiali").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
                 if c_cantiere[1] != 0: q_mat = q_mat.eq("cantiere_id", c_cantiere[1])
                 if c_fornitore != "Tutti i fornitori": q_mat = q_mat.eq("fornitore", c_fornitore)
                 res_mat = q_mat.execute()
                 for r in res_mat.data:
-                    imp = float(r['imponibile'])
-                    aliquota = float(r['iva'])
+                    imp = float(r['imponibile']); aliquota = float(r['iva'])
                     importo_iva = imp * (aliquota / 100)
-                    costi_list.append({"ID_Unico": f"Mat-{r['id']}", "Data": r['data'], "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"), "Tipologia": "Materiale", "Descrizione": r['fornitore'], "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": cant_map.get(r['cantiere_id'], "Sconosciuto"),
+                        "Tipologia": "Materiale",
+                        "Descrizione": r['fornitore'],
+                        "Imponibile": imp, "IVA": importo_iva, "Totale": imp + importo_iva
+                    })
             
-            # Fetch Amministrativo
             if c_tipologia in ["Tutti", "Amministrativo"]:
                 q_amm = supabase.table("costo_amministrativo").select("*").gte("data", str(c_data_ini)).lte("data", str(c_data_fin))
+                if c_categoria != "Tutte le categorie": q_amm = q_amm.eq("descrizione", c_categoria)
                 res_amm = q_amm.execute()
                 for r in res_amm.data:
                     imp = float(r['importo'])
-                    costi_list.append({"ID_Unico": f"Amm-{r['id']}", "Data": r['data'], "Cantiere": "Generale", "Tipologia": "Amministrativo", "Descrizione": r['descrizione'], "Imponibile": imp, "IVA": 0.0, "Totale": imp})
+                    costi_list.append({
+                        "Data": r['data'],
+                        "Cantiere": "Generale",
+                        "Tipologia": "Amministrativo",
+                        "Descrizione": r['descrizione'],
+                        "Imponibile": imp, "IVA": 0.0, "Totale": imp
+                    })
 
             if not costi_list:
                 st.warning("Nessun costo trovato con i filtri selezionati.")
-                df_costi = pd.DataFrame()
             else:
-                df_costi = pd.DataFrame(costi_list)
+                df_costi = pd.DataFrame(costi_list).sort_values(by="Data", ascending=False)
                 
-                # Fetch pagamenti specifici
-                res_pag_rif = supabase.table("pagamenti").select("costo_rif_id, importo").not_.is_("costo_rif_id", "null").execute()
-                df_pag_rif = pd.DataFrame(res_pag_rif.data)
-                pagato_dict = df_pag_rif.groupby('costo_rif_id')['importo'].sum().to_dict() if not df_pag_rif.empty else {}
-
-                df_costi['Pagato'] = df_costi['ID_Unico'].apply(lambda x: float(pagato_dict.get(x, 0.0)))
+                df_web = df_costi.copy()
+                df_web['Data'] = df_web['Data'].apply(formatta_data_italiana)
+                df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale']]
+                df_web.columns = ['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imp. (€)', 'IVA (€)', 'Tot. Fatt. (€)']
                 
-                # Logica di scorporo Imponibile e IVA
-                def calcola_scorporo(row):
-                    tot = row['Totale']; pag = row['Pagato']; imp = row['Imponibile']; iva = row['IVA']
-                    if tot <= 0: return pd.Series({'Pag_Imp': 0, 'Pag_IVA': 0, 'Saldo_Imp': imp, 'Saldo_IVA': iva, 'Saldo_Tot': 0})
-                    perc = min(pag / tot, 1.0)
-                    pag_imp = imp * perc; pag_iva = iva * perc
-                    return pd.Series({'Pag_Imp': pag_imp, 'Pag_IVA': pag_iva, 'Saldo_Imp': imp - pag_imp, 'Saldo_IVA': iva - pag_iva, 'Saldo_Tot': tot - pag})
-
-                df_costi = pd.concat([df_costi, df_costi.apply(calcola_scorporo, axis=1)], axis=1)
-
-                def get_stato(row):
-                    if row['Pagato'] <= 0: return "Da Pagare"
-                    elif row['Saldo_Tot'] > 0.01: return "Parziale"
-                    else: return "Pagato"
+                st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} (di cui IVA: € {df_costi['IVA'].sum():,.2f})")
+                st.dataframe(df_web, use_container_width=True)
                 
-                df_costi['Stato'] = df_costi.apply(get_stato, axis=1)
+                st.divider()
+                col_btn1, col_btn2 = st.columns(2)
+                btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
+                btn_excel_costi = col_btn2.button("📊 Genera Excel Registro Costi", type="secondary", use_container_width=True)
 
-                if c_stato_pag != "Tutti":
-                    df_costi = df_costi[df_costi['Stato'] == c_stato_pag]
+                if btn_pdf_costi:
+                    try:
+                        filename = f"Registro_Costi_{datetime.date.today()}.pdf"
+                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                        elements = []
+                        styles = getSampleStyleSheet()
+                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                        
+                        def intestazione_pagina_costi(canvas, doc):
+                            canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                            canvas.drawString(30, 20, f"Registro Generale dei Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
+                            canvas.restoreState()
 
-                if df_costi.empty:
-                    st.warning("Nessun costo trovato con questo stato di pagamento.")
-                else:
-                    df_costi = df_costi.sort_values(by="Data", ascending=False)
-                    
-                    # Visualizzazione Web (Anteprima)
-                    df_web = df_costi.copy()
-                    df_web['Data'] = df_web['Data'].apply(formatta_data_italiana)
-                    df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
-                    df_web = df_web.rename(columns={
-                        'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 
-                        'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 
-                        'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'
-                    })
-                    
-                    st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} | **Totale Pagato:** € {df_costi['Pagato'].sum():,.2f} | **Saldo Residuo:** € {df_costi['Saldo_Tot'].sum():,.2f}")
-                    st.dataframe(df_web, use_container_width=True)
-                    
-                    st.divider()
-                    # Pulsanti di esportazione spostati SOTTO la tabella
-                    col_btn1, col_btn2 = st.columns(2)
-                    btn_pdf_costi = col_btn1.button("📄 Genera PDF Registro Costi", type="primary", use_container_width=True)
-                    btn_excel_costi = col_btn2.button("📊 Genera Excel Registro Costi", type="secondary", use_container_width=True)
-
-                    if btn_pdf_costi:
-                        try:
-                            filename = f"Registro_Costi_{datetime.date.today()}.pdf"
-                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                            elements = []
-                            styles = getSampleStyleSheet()
-                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=0)
-                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=6, leading=8, alignment=2)
-                            
-                            def intestazione_pagina_costi(canvas, doc):
-                                canvas.saveState(); canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                canvas.drawString(30, 20, f"Registro Generale dei Costi dal {formatta_data_italiana(c_data_ini)} al {formatta_data_italiana(c_data_fin)} | Pagina {doc.page}")
-                                canvas.restoreState()
-
-                            elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
-                            filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia} | Stato: {c_stato_pag}"
-                            if c_tipologia in ["Tutti", "Materiale"]: filter_text += f" | Fornitore: {c_fornitore}"
-                            elements.append(Paragraph(filter_text, styles['Normal']))
-                            elements.append(Spacer(1, 12))
-                            
-                            data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt.", "IVA Fatt.", "Tot. Fatt.", "Pag. Imp.", "Pag. IVA", "Saldo Imp.", "Saldo IVA", "Stato"]]
-                            for _, r in df_costi.iterrows():
-                                data_rows.append([
-                                    formatta_data_italiana(r['Data']), Paragraph(str(r['Cantiere']), style_cell), str(r['Tipologia']), Paragraph(str(r['Descrizione']), style_cell), 
-                                    Paragraph(f"{r['Imponibile']:,.2f}", style_num), Paragraph(f"{r['IVA']:,.2f}", style_num), Paragraph(f"{r['Totale']:,.2f}", style_num), 
-                                    Paragraph(f"{r['Pag_Imp']:,.2f}", style_num), Paragraph(f"{r['Pag_IVA']:,.2f}", style_num), Paragraph(f"{r['Saldo_Imp']:,.2f}", style_num), 
-                                    Paragraph(f"{r['Saldo_IVA']:,.2f}", style_num), r['Stato']
-                                ])
-                            
-                            data_rows.append(["", "", "", "TOTALI", f"{df_costi['Imponibile'].sum():,.2f}", f"{df_costi['IVA'].sum():,.2f}", f"{df_costi['Totale'].sum():,.2f}", f"{df_costi['Pag_Imp'].sum():,.2f}", f"{df_costi['Pag_IVA'].sum():,.2f}", f"{df_costi['Saldo_Imp'].sum():,.2f}", f"{df_costi['Saldo_IVA'].sum():,.2f}", ""])
-                            
-                            t = Table(data_rows, colWidths=[45, 85, 45, 130, 50, 45, 50, 50, 45, 50, 45, 40], repeatRows=1)
-                            style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]
-                            
-                            for i, row in df_costi.iterrows():
-                                idx = i + 1
-                                if row['Stato'] == "Da Pagare": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FADBD8")))
-                                elif row['Stato'] == "Parziale": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#FDEBD0")))
-                                elif row['Stato'] == "Pagato": style_cmds.append(('BACKGROUND', (11, idx), (11, idx), colors.HexColor("#D5F4E6")))
-                            
-                            t.setStyle(TableStyle(style_cmds))
-                            elements.append(t)
-                            
-                            doc.build(elements, onFirstPage=intestazione_pagina_costi, onLaterPages=intestazione_pagina_costi)
-                            st.success(f"PDF generato con successo!")
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
-                        except Exception as e: st.error(f"Errore PDF: {e}")
-                    
-                    if btn_excel_costi:
-                        try:
-                            df_excel = df_costi.copy()
-                            df_excel['Data'] = pd.to_datetime(df_excel['Data']).dt.strftime('%d/%m/%Y')
-                            df_excel = df_excel[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale', 'Pag_Imp', 'Pag_IVA', 'Saldo_Imp', 'Saldo_IVA', 'Stato']]
-                            df_excel = df_excel.rename(columns={'Imponibile': 'Imp. (€)', 'IVA': 'IVA (€)', 'Totale': 'Tot. Fatt. (€)', 'Pag_Imp': 'Pag. Imp. (€)', 'Pag_IVA': 'Pag. IVA (€)', 'Saldo_Imp': 'Saldo Imp. (€)', 'Saldo_IVA': 'Saldo IVA (€)'})
-                            
-                            scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
-                            st.success(f"Excel generato con successo!")
-                        except Exception as e: st.error(f"Errore Excel: {e}")
-        except Exception as e: 
+                        elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
+                        
+                        # Costruzione testo filtri (mostra solo i filtri attivi)
+                        filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia}"
+                        if c_tipologia in ["Tutti", "Materiale"] and c_fornitore != "Tutti i fornitori":
+                            filter_text += f" | Fornitore: {c_fornitore}"
+                        if c_tipologia == "Personale" and c_operaio != "Tutti gli operai":
+                            filter_text += f" | Operaio: {c_operaio}"
+                        if c_tipologia == "Amministrativo" and c_categoria != "Tutte le categorie":
+                            filter_text += f" | Categoria: {c_categoria}"
+                        elements.append(Paragraph(filter_text, styles['Normal']))
+                        elements.append(Spacer(1, 12))
+                        
+                        data_rows = [["Data", "Cantiere", "Tipologia", "Descrizione", "Imp. Fatt. (€)", "IVA (€)", "Tot. Fatt. (€)"]]
+                        for _, r in df_costi.iterrows():
+                            data_rows.append([
+                                formatta_data_italiana(r['Data']),
+                                Paragraph(str(r['Cantiere']), style_cell),
+                                str(r['Tipologia']),
+                                Paragraph(str(r['Descrizione']), style_cell),
+                                Paragraph(f"{r['Imponibile']:,.2f}", style_num),
+                                Paragraph(f"{r['IVA']:,.2f}", style_num),
+                                Paragraph(f"{r['Totale']:,.2f}", style_num)
+                            ])
+                        
+                        data_rows.append(["", "", "", "TOTALI", f"€ {df_costi['Imponibile'].sum():,.2f}", f"€ {df_costi['IVA'].sum():,.2f}", f"€ {df_costi['Totale'].sum():,.2f}"])
+                        
+                        t = Table(data_rows, colWidths=[55, 130, 70, 220, 75, 60, 80], repeatRows=1)
+                        t.setStyle(TableStyle([
+                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                            ('FONTSIZE', (0, 0), (-1, 0), 8),
+                            ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")),
+                            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                            ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                            ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
+                        ]))
+                        elements.append(t)
+                        doc.build(elements, onFirstPage=intestazione_pagina_costi, onLaterPages=intestazione_pagina_costi)
+                        st.success("PDF generato con successo!")
+                        with open(filename, "rb") as f:
+                            st.download_button("⬇️ Scarica il PDF Registro Costi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_registro")
+                    except Exception as e:
+                        st.error(f"Errore PDF: {e}")
+                
+                if btn_excel_costi:
+                    try:
+                        df_excel = df_costi.copy()
+                        df_excel['Data'] = pd.to_datetime(df_excel['Data']).dt.strftime('%d/%m/%Y')
+                        df_excel = df_excel[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale']]
+                        df_excel.columns = ['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imp. (€)', 'IVA (€)', 'Tot. Fatt. (€)']
+                        scarica_excel(df_excel, f"Registro_Costi_{datetime.date.today()}.xlsx", "xl_registro_costi", "Costi")
+                        st.success("Excel generato con successo!")
+                    except Exception as e:
+                        st.error(f"Errore Excel: {e}")
+        except Exception as e:
             st.error(f"Errore nel caricamento dei dati: {e}")
+
+        # --- TAB 8: SOTTOCONTI ---
+    with tab8:
+        st.subheader("📑 Sottoconti (Mastri) / Estratti Conto")
+        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Seleziona **TUTTI** per ottenere solo il riepilogo Dare/Avere/Saldo per soggetto.")
+        
+        with st.container():
+            col_e1, col_e2 = st.columns(2)
+            e_data_ini = col_e1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="sott_data_ini")
+            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sott_data_fin")
+            
+            tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="sott_tipo")
+            
+            if tipo_entita == "Fornitore":
+                try: lista = get_fornitori()['nome'].tolist()
+                except: lista = []
+            elif tipo_entita == "Operaio":
+                try: lista = get_operai()['nome'].tolist()
+                except: lista = []
+            else:
+                try: lista = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                except: lista = []
+            
+            if not lista:
+                st.warning(f"Nessun {tipo_entita} presente in anagrafica.")
+            else:
+                # Aggiungo l'opzione TUTTI come prima voce
+                lista_con_tutti = ["TUTTI"] + lista
+                nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista_con_tutti, key="sott_nome_sel")
+                
+                tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
+                col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
+                
+                # ============================================================
+                # RAMO "TUTTI": riepilogo Dare / Avere / Saldo per soggetto
+                # ============================================================
+                if nome_sel == "TUTTI":
+                    riepilogo = []
+                    with st.spinner(f"Calcolo riepilogo per tutti i soggetti ({len(lista)})..."):
+                        for nome in lista:
+                            try:
+                                df_sc_tmp = genera_sottoconto(tipo_interno, nome, e_data_ini, e_data_fin)
+                            except Exception:
+                                continue
+                            if df_sc_tmp is None or df_sc_tmp.empty:
+                                continue
+                            dare = float(df_sc_tmp['Dare'].sum())
+                            avere = float(df_sc_tmp['Avere'].sum())
+                            if abs(dare) < 0.01 and abs(avere) < 0.01:
+                                continue
+                            riepilogo.append({
+                                col_label: nome,
+                                "Dare": dare,
+                                "Avere": avere,
+                                "Saldo": dare - avere
+                            })
+                    
+                    if not riepilogo:
+                        st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
+                    else:
+                        df_rie = pd.DataFrame(riepilogo).sort_values(by="Saldo", ascending=False).reset_index(drop=True)
+                        tot_dare = df_rie['Dare'].sum()
+                        tot_avere = df_rie['Avere'].sum()
+                        tot_saldo = df_rie['Saldo'].sum()
+                        
+                        st.markdown(f"### Riepilogo {tipo_entita}")
+                        
+                        col_k1, col_k2, col_k3 = st.columns(3)
+                        col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                        col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                        if tot_saldo > 0.01:
+                            col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                        elif tot_saldo < -0.01:
+                            col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                        else:
+                            col_k3.metric("Saldo", "In pari")
+                        
+                        df_vis = df_rie.copy()
+                        df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                        st.dataframe(df_vis.style.format({
+                            'Dare (€)': '€ {:,.2f}',
+                            'Avere (€)': '€ {:,.2f}',
+                            'Saldo (€)': '€ {:,.2f}'
+                        }), use_container_width=True)
+                        
+                        st.divider()
+                        
+                        if st.button("📄 Genera PDF Riepilogo", type="primary", key="sott_pdf_tutti_btn"):
+                            try:
+                                filename = f"Riepilogo_{tipo_entita.replace(' ', '_')}_{datetime.date.today()}.pdf"
+                                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                                elements = []
+                                styles = getSampleStyleSheet()
+                                style_cell = ParagraphStyle('cell_t', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                                style_num = ParagraphStyle('num_t', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
+                                
+                                elements.append(Paragraph(f"Riepilogo {tipo_entita}", styles['Title']))
+                                elements.append(Paragraph(f"Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                elements.append(Spacer(1, 12))
+                                
+                                data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                for _, r in df_rie.iterrows():
+                                    data_rows.append([
+                                        Paragraph(str(r[col_label]), style_cell),
+                                        Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                        Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                        Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                    ])
+                                data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                
+                                t = Table(data_rows, colWidths=[250, 100, 100, 100], repeatRows=1)
+                                style_cmds = [
+                                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                    ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                    ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                    ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                    ('FONTSIZE', (0, 0), (-1, 0), 9),
+                                    ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                                    ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                                    ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")),
+                                ]
+                                # Evidenzia saldo positivo (da pagare) in rosso, negativo (credito) in verde
+                                for i, (_, r) in enumerate(df_rie.iterrows(), start=1):
+                                    if r['Saldo'] > 0.01:
+                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#FADBD8")))
+                                    elif r['Saldo'] < -0.01:
+                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#D5F4E6")))
+                                
+                                t.setStyle(TableStyle(style_cmds))
+                                elements.append(t)
+                                
+                                doc.build(elements)
+                                st.success(f"PDF generato: {filename}")
+                                with open(filename, "rb") as f:
+                                    st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf", key="dl_sott_tutti")
+                            except Exception as e:
+                                st.error(f"Errore PDF: {e}")
+                
+                # ============================================================
+                # RAMO SINGOLO SOGGETTO: comportamento invariato
+                # ============================================================
+                else:
+                    df_sc = genera_sottoconto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
+                    
+                    if df_sc.empty:
+                        st.info(f"Nessun movimento per {nome_sel} nel periodo selezionato.")
+                    else:
+                        tot_dare = df_sc['Dare'].sum()
+                        tot_avere = df_sc['Avere'].sum()
+                        saldo_fin = df_sc['Saldo'].iloc[-1]
+                        
+                        st.markdown(f"### Sottoconto: **{nome_sel}**")
+                        
+                        col_k1, col_k2, col_k3 = st.columns(3)
+                        col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                        col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                        
+                        if saldo_fin > 0.01:
+                            col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                        elif saldo_fin < -0.01:
+                            col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                        else:
+                            col_k3.metric("Saldo", "In pari")
+                        
+                        df_vis = df_sc[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Dare', 'Avere', 'Saldo']].copy()
+                        df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi (€)', 'Pagamenti (€)', 'Saldo (€)']
+                        
+                        st.dataframe(df_vis.style.format({
+                            'Costi (€)': '€ {:,.2f}',
+                            'Pagamenti (€)': '€ {:,.2f}',
+                            'Saldo (€)': '€ {:,.2f}'
+                        }), use_container_width=True)
+                        
+                        st.divider()
+                        
+                        if st.button("📄 Genera PDF Sottoconto", type="primary", key="sott_pdf_btn"):
+                            try:
+                                filename = f"Sottoconto_{nome_sel.replace(' ', '_')}_{datetime.date.today()}.pdf"
+                                doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                                elements = []
+                                styles = getSampleStyleSheet()
+                                style_cell = ParagraphStyle('cell_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=0)
+                                style_num = ParagraphStyle('num_ec', parent=styles['Normal'], fontSize=7, leading=9, alignment=2)
+                                
+                                elements.append(Paragraph(f"Sottoconto: {nome_sel}", styles['Title']))
+                                elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                elements.append(Spacer(1, 12))
+                                
+                                data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi (€)", "Pagamenti (€)", "Saldo (€)"]]
+                                for _, r in df_sc.iterrows():
+                                    data_rows.append([
+                                        formatta_data_italiana(r['Data']), Paragraph(str(r['Descrizione']), style_cell), Paragraph(str(r['Dettaglio'] or ""), style_cell), r['Tipo'], Paragraph(f"{r['Dare']:,.2f}", style_num), Paragraph(f"{r['Avere']:,.2f}", style_num), Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                    ])
+                                
+                                data_rows.append(["", "", "", "TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {saldo_fin:,.2f}"])
+                                
+                                t = Table(data_rows, colWidths=[55, 130, 120, 70, 75, 75, 75], repeatRows=1)
+                                style_cmds = [
+                                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 7), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'), ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1"))
+                                ]
+                                
+                                for i, (_, r) in enumerate(df_sc.iterrows(), start=1):
+                                    if r['Saldo'] > 0.01:
+                                        style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#FADBD8")))
+                                    elif r['Saldo'] < -0.01:
+                                        style_cmds.append(('BACKGROUND', (6, i), (6, i), colors.HexColor("#D5F4E6")))
+                                
+                                t.setStyle(TableStyle(style_cmds))
+                                elements.append(t)
+                                elements.append(Spacer(1, 12))
+                                
+                                if saldo_fin > 0.01: nota = f"<b>Saldo finale: DA PAGARE € {saldo_fin:,.2f}</b>"
+                                elif saldo_fin < -0.01: nota = f"<b>Saldo finale: A CREDITO € {abs(saldo_fin):,.2f}</b>"
+                                else: nota = "<b>Saldo finale: CONTO IN PARI</b>"
+                                elements.append(Paragraph(nota, styles['Normal']))
+                                
+                                doc.build(elements)
+                                st.success(f"PDF generato: {filename}")
+                                with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF", data=f, file_name=filename, mime="application/pdf")
+                            except Exception as e:
+                                st.error(f"Errore PDF: {e}")
 # --- NAVIGAZIONE ---
 if not st.session_state.logged_in:
     login_page()
