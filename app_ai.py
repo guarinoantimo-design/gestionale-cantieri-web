@@ -2125,7 +2125,7 @@ def page_stampe():
                 df_web = df_web[['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imponibile', 'IVA', 'Totale']]
                 df_web.columns = ['Data', 'Cantiere', 'Tipologia', 'Descrizione', 'Imp. (€)', 'IVA (€)', 'Tot. Fatt. (€)']
                 
-                st.markdown(f"**Totale Fatture:** € {df_costi['Totale'].sum():,.2f} (di cui IVA: € {df_costi['IVA'].sum():,.2f})")
+                st.markdown(f"**Totale Costi:** € {df_costi['Totale'].sum():,.2f} (di cui IVA: € {df_costi['IVA'].sum():,.2f})")
                 st.dataframe(df_web, use_container_width=True)
                 
                 st.divider()
