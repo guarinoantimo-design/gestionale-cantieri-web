@@ -1598,7 +1598,7 @@ def page_stampe():
     # --- TAB 2: COSTI PER OPERAIO ---
     with tab2:
         st.subheader("Genera Report Costi per Operaio")
-        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8), dei costi e dei pagamenti per ogni singolo operaio.")
+        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8) e dei costi per ogni singolo operaio. Non include i pagamenti: per quelli usa la scheda 'Pagamenti' o gli 'Estratti Conto'.")
         
         with st.container():
             col_o1, col_o2 = st.columns(2)
@@ -1612,136 +1612,161 @@ def page_stampe():
             
             o_filtro_operaio = st.selectbox("Seleziona Operaio", opzioni_operai, key="o_filtro_operaio")
             
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
-            btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
-            
-            if btn_pdf_op or btn_excel_op:
-                try:
-                    query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
-                    if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
-                    res_man = query_man.execute()
-                    df_man = pd.DataFrame(res_man.data)
-
-                    query_pag_spec = supabase.table("pagamenti").select("*").not_.is_("costo_rif_id", "null")
-                    if o_filtro_operaio != "Tutti gli operai": query_pag_spec = query_pag_spec.eq("riferimento", o_filtro_operaio)
-                    res_pag_spec = query_pag_spec.execute()
-                    df_pag_spec = pd.DataFrame(res_pag_spec.data)
-
-                    query_pag_gen = supabase.table("pagamenti").select("*").eq("tipo", "Operaio").is_("costo_rif_id", "null").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
-                    if o_filtro_operaio != "Tutti gli operai": query_pag_gen = query_pag_gen.eq("riferimento", o_filtro_operaio)
-                    res_pag_gen = query_pag_gen.execute()
-                    df_pag_gen = pd.DataFrame(res_pag_gen.data)
-
-                    if df_man.empty and df_pag_gen.empty:
-                        st.warning("Nessun costo o pagamento trovato.")
-                    else:
-                        costi_ids = []
-                        if not df_man.empty:
-                            for r in res_man.data: costi_ids.append(f"M-{r['id']}")
-                            df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
-                            df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
-                            df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(Ore_Totali=('ore', 'sum'), Costo_Totale=('totale', 'sum')).reset_index()
-                        else:
-                            df_raggruppato = pd.DataFrame(columns=['operaio', 'cantiere_id', 'CantiereNome', 'Ore_Totali', 'Costo_Totale'])
-
-                        pag_dict = {}
-                        if not df_pag_spec.empty:
-                            for _, r in df_pag_spec.iterrows():
-                                if r['costo_rif_id'] in costi_ids: 
-                                    cid = int(r['cantiere_id']) if pd.notnull(r['cantiere_id']) else 0
-                                    pag_dict[(r['riferimento'], cid)] = pag_dict.get((r['riferimento'], cid), 0.0) + float(r['importo'])
-
-                        pag_gen_dict = {}
-                        if not df_pag_gen.empty:
-                            for _, r in df_pag_gen.iterrows():
-                                pag_gen_dict[r['riferimento']] = pag_gen_dict.get(r['riferimento'], 0.0) + float(r['importo'])
-                            for op, tot_gen in pag_gen_dict.items():
-                                if op not in df_raggruppato['operaio'].tolist():
-                                    df_raggruppato = pd.concat([df_raggruppato, pd.DataFrame([{'operaio': op, 'cantiere_id': 0, 'CantiereNome': "Generale", 'Ore_Totali': 0.0, 'Costo_Totale': 0.0}])], ignore_index=True)
-
-                        df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
+            # ============================================================
+            # FASE 1: caricamento dati filtrati
+            # ============================================================
+            try:
+                query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
+                if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
+                res_man = query_man.execute()
+                df_man = pd.DataFrame(res_man.data)
+                
+                if df_man.empty:
+                    st.warning("Nessun costo trovato con i filtri selezionati.")
+                else:
+                    df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
+                    df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
+                    
+                    df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(
+                        Ore_Totali=('ore', 'sum'),
+                        Costo_Totale=('totale', 'sum')
+                    ).reset_index()
+                    df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
+                    
+                    # ============================================================
+                    # FASE 2: ANTEPRIMA RISULTATI (prima della stampa)
+                    # ============================================================
+                    st.markdown("### 🔍 Anteprima Risultati")
+                    st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
+                    
+                    tot_ore = float(df_raggruppato['Ore_Totali'].sum())
+                    tot_giorni = tot_ore / 8.0
+                    tot_costo = float(df_raggruppato['Costo_Totale'].sum())
+                    
+                    col_m1, col_m2, col_m3 = st.columns(3)
+                    col_m1.metric("Ore Totali", f"{tot_ore:,.1f}")
+                    col_m2.metric("Giorni Equivalenti (ore/8)", f"{tot_giorni:,.1f}")
+                    col_m3.metric("Costo Totale", f"€ {tot_costo:,.2f}")
+                    
+                    df_prev = df_raggruppato.copy()
+                    df_prev['Giorni'] = df_prev['Ore_Totali'] / 8.0
+                    df_prev_vis = df_prev[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].copy()
+                    df_prev_vis.columns = ['Operaio', 'Cantiere', 'Ore', 'Giorni (8h)', 'Costo (€)']
+                    
+                    st.dataframe(
+                        df_prev_vis.style.format({
+                            'Ore': '{:,.1f}',
+                            'Giorni (8h)': '{:,.1f}',
+                            'Costo (€)': '€ {:,.2f}'
+                        }),
+                        use_container_width=True,
+                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
+                    )
+                    
+                    st.divider()
+                    
+                    # ============================================================
+                    # FASE 3: STAMPA (PDF / Excel)
+                    # ============================================================
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
+                    btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
+                    
+                    if btn_pdf_op:
+                        filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
+                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
+                        elements = []
+                        styles = getSampleStyleSheet()
+                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
+                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
                         
-                        if btn_pdf_op:
-                            filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
-                            doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                            elements = []
-                            styles = getSampleStyleSheet()
-                            style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                            style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                            
-                            def intestazione_pagina_operaio(canvas, doc):
-                                canvas.saveState()
-                                canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                                canvas.drawString(30, 20, f"Riepilogo Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
-                                canvas.restoreState()
+                        def intestazione_pagina_operaio(canvas, doc):
+                            canvas.saveState()
+                            canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
+                            canvas.drawString(30, 20, f"Riepilogo Costi Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
+                            canvas.restoreState()
 
-                            elements.append(Paragraph(f"Riepilogo Costi e Pagamenti per Operaio", styles['Title']))
-                            elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
-                            elements.append(Spacer(1, 12))
-                            
-                            data_rows = [["Operaio", "Cantiere", "Ore", "Giorni", "Costo (€)", "Pagato (€)", "Saldo (€)"]]
-                            grand_total_ore, grand_total_giorni, grand_total_costo, grand_total_pagato, grand_total_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
-                            operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = None, 0.0, 0.0, 0.0, 0.0, 0.0
-                            
-                            for _, r in df_raggruppato.iterrows():
-                                op = r['operaio']
-                                cid = r['cantiere_id']
-                                ore = float(r['Ore_Totali'])
-                                giorni = ore / 8.0
-                                
-                                if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0: pagato = pag_gen_dict.get(op, 0.0)
-                                else: pagato = pag_dict.get((op, cid), 0.0)
-                                saldo = float(r['Costo_Totale']) - pagato
-
-                                if operaio_corrente is not None and op != operaio_corrente:
-                                    data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                    data_rows.append(["", "", "", "", "", "", ""])
-                                    subtotale_ore, subtotale_giorni, subtotale_costo, subtotale_pagato, subtotale_saldo = 0.0, 0.0, 0.0, 0.0, 0.0
-                                
-                                if op != operaio_corrente: operaio_corrente = op
-                                
-                                subtotale_ore += ore; subtotale_giorni += giorni; subtotale_costo += float(r['Costo_Totale'])
-                                subtotale_pagato += pagato; subtotale_saldo += saldo
-                                grand_total_ore += ore; grand_total_giorni += giorni; grand_total_costo += float(r['Costo_Totale'])
-                                grand_total_pagato += pagato; grand_total_saldo += saldo
-                                
-                                data_rows.append([Paragraph(str(op), style_cell), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(f"{ore:,.1f}", style_num), Paragraph(f"{giorni:,.1f}", style_num), Paragraph(f"{r['Costo_Totale']:,.2f}", style_num), Paragraph(f"{pagato:,.2f}", style_num), Paragraph(f"{saldo:,.2f}", style_num)])
-                            
-                            if operaio_corrente is not None:
-                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}", f"{subtotale_pagato:,.2f}", f"{subtotale_saldo:,.2f}"])
-                                data_rows.append(["", "", "", "", "", "", ""])
-                            
-                            if o_filtro_operaio == "Tutti gli operai":
-                                data_rows.append(["TOTALE GENERALE ASSOLUTO", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}", f"{grand_total_pagato:,.2f}", f"{grand_total_saldo:,.2f}"])
-                            
-                            t = Table(data_rows, colWidths=[170, 140, 45, 45, 75, 75, 75], repeatRows=1)
-                            style_cmds = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 9), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))]
-                            for i, row in enumerate(data_rows):
-                                if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE ASSOLUTO":
-                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
-                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-                                elif row[0] == "TOTALE GENERALE ASSOLUTO":
-                                    style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
-                                    style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-
-                            t.setStyle(TableStyle(style_cmds)); elements.append(t)
-                            
-                            doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
-                            st.success(f"PDF generato con successo!")
-                            with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
+                        elements.append(Paragraph("Riepilogo Costi per Operaio", styles['Title']))
+                        elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
+                        elements.append(Spacer(1, 12))
                         
-                        if btn_excel_op:
-                            df_excel_op = df_raggruppato.copy()
-                            df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0
-                            df_excel_op['Pagato'] = df_excel_op.apply(lambda r: pag_gen_dict.get(r['operaio'], 0.0) if r['CantiereNome'] == "Generale" and r['Costo_Totale'] == 0.0 else pag_dict.get((r['operaio'], r['cantiere_id']), 0.0), axis=1)
-                            df_excel_op['Saldo'] = df_excel_op['Costo_Totale'] - df_excel_op['Pagato']
-                            df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale', 'Pagato', 'Saldo']].rename(columns={'operaio':'Operaio', 'CantiereNome':'Cantiere', 'Ore_Totali':'Ore', 'Giorni': 'Giorni (8h)', 'Costo_Totale':'Costo (€)', 'Pagato':'Pagato (€)', 'Saldo':'Saldo (€)'})
+                        data_rows = [["Operaio", "Cantiere", "Ore", "Giorni (8h)", "Costo (€)"]]
+                        grand_total_ore, grand_total_giorni, grand_total_costo = 0.0, 0.0, 0.0
+                        operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo = None, 0.0, 0.0, 0.0
+                        
+                        for _, r in df_raggruppato.iterrows():
+                            op = r['operaio']
+                            ore = float(r['Ore_Totali'])
+                            giorni = ore / 8.0
                             
-                            scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
-                            st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            # Chiudi il subtotale dell'operaio precedente
+                            if operaio_corrente is not None and op != operaio_corrente:
+                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
+                                data_rows.append(["", "", "", "", ""])
+                                subtotale_ore, subtotale_giorni, subtotale_costo = 0.0, 0.0, 0.0
+                            
+                            if op != operaio_corrente: operaio_corrente = op
+                            
+                            subtotale_ore += ore; subtotale_giorni += giorni; subtotale_costo += float(r['Costo_Totale'])
+                            grand_total_ore += ore; grand_total_giorni += giorni; grand_total_costo += float(r['Costo_Totale'])
+                            
+                            data_rows.append([
+                                Paragraph(str(op), style_cell),
+                                Paragraph(str(r['CantiereNome']), style_cell),
+                                Paragraph(f"{ore:,.1f}", style_num),
+                                Paragraph(f"{giorni:,.1f}", style_num),
+                                Paragraph(f"{r['Costo_Totale']:,.2f}", style_num)
+                            ])
+                        
+                        if operaio_corrente is not None:
+                            data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
+                            data_rows.append(["", "", "", "", ""])
+                        
+                        if o_filtro_operaio == "Tutti gli operai":
+                            data_rows.append(["TOTALE GENERALE", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}"])
+                        
+                        t = Table(data_rows, colWidths=[180, 170, 60, 70, 90], repeatRows=1)
+                        style_cmds = [
+                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                            ('FONTSIZE', (0, 0), (-1, 0), 9),
+                            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))
+                        ]
+                        for i, row in enumerate(data_rows):
+                            if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE":
+                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
+                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
+                            elif row[0] == "TOTALE GENERALE":
+                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
+                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
 
+                        t.setStyle(TableStyle(style_cmds))
+                        elements.append(t)
+                        
+                        doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
+                        st.success("PDF generato con successo!")
+                        with open(filename, "rb") as f:
+                            st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
+                    
+                    if btn_excel_op:
+                        df_excel_op = df_raggruppato.copy()
+                        df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0
+                        df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].rename(
+                            columns={
+                                'operaio': 'Operaio',
+                                'CantiereNome': 'Cantiere',
+                                'Ore_Totali': 'Ore',
+                                'Giorni': 'Giorni (8h)',
+                                'Costo_Totale': 'Costo (€)'
+                            }
+                        )
+                        scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
+                        st.success("Excel generato con successo!")
+            except Exception as e:
+                st.error(f"Errore: {e}")
     # --- TAB 3: PAGAMENTI ---
     with tab3:
         st.subheader("Genera Report Pagamenti")
