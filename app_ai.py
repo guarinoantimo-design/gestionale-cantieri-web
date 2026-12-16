@@ -531,9 +531,13 @@ def page_riepilogo():
 
     st.divider()
 
-    # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
+    # === SEZIONE 2: VISUALIZZA, MODIFICA ED ELIMINA PAGAMENTI (CON FILTRI) ===
     if not st.session_state.is_viewer:
-        with st.expander("🔍 Visualizza ed Elimina Pagamenti", expanded=True):
+        # Inizializza la variabile di stato per il pagamento in modifica
+        if 'edit_pag_id' not in st.session_state:
+            st.session_state.edit_pag_id = None
+        
+        with st.expander("🔍 Visualizza, Modifica ed Elimina Pagamenti", expanded=True):
             try:
                 res_pag = supabase.table("pagamenti").select("*").order("data", desc=True).execute()
                 df_pag = pd.DataFrame(res_pag.data)
@@ -579,6 +583,91 @@ def page_riepilogo():
                     if testo_f:
                         df_pag = df_pag[df_pag['descrizione'].fillna("").str.contains(testo_f, case=False, na=False)]
                     
+                    # ============================================================
+                    # FORM DI MODIFICA PAGAMENTO (visibile solo se un pagamento è in modifica)
+                    # ============================================================
+                    if st.session_state.edit_pag_id is not None:
+                        res_edit = supabase.table("pagamenti").select("*").eq("id", st.session_state.edit_pag_id).execute()
+                        if not res_edit.data:
+                            # Pagamento non trovato (es. eliminato in altro modo): reset
+                            st.session_state.edit_pag_id = None
+                        else:
+                            pag_sel = res_edit.data[0]
+                            st.markdown(f"#### ✏️ Modifica Pagamento ID {pag_sel['id']}")
+                            
+                            col_e1, col_e2, col_e3 = st.columns(3)
+                            edit_data = col_e1.date_input(
+                                "Data",
+                                value=pd.to_datetime(pag_sel['data']).date(),
+                                format="DD/MM/YYYY",
+                                key=f"edit_data_{pag_sel['id']}"
+                            )
+                            edit_importo = col_e2.number_input(
+                                "Importo (€)",
+                                min_value=0.01,
+                                value=float(pag_sel['importo']),
+                                step=10.0,
+                                key=f"edit_imp_{pag_sel['id']}"
+                            )
+                            
+                            tipi_pag = ["Operaio", "Fornitore", "Amministrativo"]
+                            idx_tipo = tipi_pag.index(pag_sel['tipo']) if pag_sel['tipo'] in tipi_pag else 0
+                            edit_tipo = col_e3.selectbox("Tipo", tipi_pag, index=idx_tipo, key=f"edit_tipo_{pag_sel['id']}")
+                            
+                            # Lista beneficiari coerente col tipo selezionato
+                            if edit_tipo == "Operaio":
+                                try: lista_rif = get_operai()['nome'].tolist()
+                                except: lista_rif = []
+                            elif edit_tipo == "Fornitore":
+                                try: lista_rif = get_fornitori()['nome'].tolist()
+                                except: lista_rif = []
+                            else:
+                                try: lista_rif = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                                except: lista_rif = []
+                            
+                            # Se siamo ancora sul tipo originale, preserviamo il riferimento
+                            # anche se non fosse più in anagrafica (per non perderlo)
+                            if edit_tipo == pag_sel['tipo'] and pag_sel['riferimento'] not in lista_rif:
+                                lista_rif = [pag_sel['riferimento']] + lista_rif
+                            
+                            if not lista_rif:
+                                lista_rif = [pag_sel['riferimento']]
+                            
+                            idx_rif = lista_rif.index(pag_sel['riferimento']) if pag_sel['riferimento'] in lista_rif else 0
+                            # La chiave include edit_tipo: cambiando tipo si resetta il selectbox
+                            # e l'index punta al primo elemento della nuova lista
+                            edit_rif = st.selectbox(
+                                "Beneficiario / Categoria",
+                                lista_rif,
+                                index=idx_rif,
+                                key=f"edit_rif_{pag_sel['id']}_{edit_tipo}"
+                            )
+                            
+                            edit_desc = st.text_input(
+                                "Descrizione",
+                                value=pag_sel['descrizione'] or "",
+                                key=f"edit_desc_{pag_sel['id']}"
+                            )
+                            
+                            col_b1, col_b2 = st.columns(2)
+                            if col_b1.button("💾 Salva Modifiche", type="primary", use_container_width=True, key=f"edit_save_{pag_sel['id']}"):
+                                supabase.table("pagamenti").update({
+                                    "data": edit_data.strftime('%Y-%m-%d'),
+                                    "tipo": edit_tipo,
+                                    "riferimento": edit_rif,
+                                    "importo": edit_importo,
+                                    "descrizione": edit_desc or "Pagamento Generale"
+                                }).eq("id", pag_sel['id']).execute()
+                                st.session_state.edit_pag_id = None
+                                st.success(f"Pagamento ID {pag_sel['id']} aggiornato!")
+                                st.rerun()
+                            if col_b2.button("❌ Annulla", use_container_width=True, key=f"edit_cancel_{pag_sel['id']}"):
+                                st.session_state.edit_pag_id = None
+                                st.rerun()
+                            
+                            st.divider()
+                    
+                    # --- ORDINAMENTO E VISUALIZZAZIONE LISTA ---
                     df_pag = df_pag.sort_values('data_obj', ascending=False).reset_index(drop=True)
                     
                     if df_pag.empty:
@@ -587,27 +676,34 @@ def page_riepilogo():
                         st.markdown(f"**{len(df_pag)} pagamenti trovati** — Totale filtrato: **€ {df_pag['importo'].sum():,.2f}**")
                         
                         # Intestazione della tabella
-                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.3, 1.2, 0.9])
                         col_h1.markdown("**Data**")
                         col_h2.markdown("**Tipo**")
                         col_h3.markdown("**Beneficiario**")
                         col_h4.markdown("**Descrizione**")
                         col_h5.markdown("**Importo (€)**")
-                        col_h6.markdown("**Az.**")
+                        col_h6.markdown("**Azioni**")
                         st.divider()
                         
-                        # Una riga per ogni pagamento, con pulsante di eliminazione
+                        # Una riga per ogni pagamento, con pulsanti di modifica ed eliminazione
                         for _, row in df_pag.iterrows():
-                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.3, 1.2, 0.9])
                             col_1.write(formatta_data_italiana(row['data']))
                             col_2.write(str(row['tipo']))
                             col_3.write(str(row['riferimento']))
                             col_4.write(str(row['descrizione'] or ""))
                             col_5.write(f"€ {float(row['importo']):,.2f}")
                             with col_6:
-                                if st.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
+                                col_ae, col_ad = st.columns(2)
+                                if col_ae.button("✏️", key=f"edit_pag_{row['id']}", help=f"Modifica pagamento ID {row['id']}"):
+                                    st.session_state.edit_pag_id = row['id']
+                                    st.rerun()
+                                if col_ad.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
                                     supabase.table("scadenze").delete().eq("pagamento_rif_id", row['id']).execute()
                                     supabase.table("pagamenti").delete().eq("id", row['id']).execute()
+                                    # Se stavo modificando proprio questo pagamento, chiudi il form
+                                    if st.session_state.get('edit_pag_id') == row['id']:
+                                        st.session_state.edit_pag_id = None
                                     st.success(f"Pagamento ID {row['id']} eliminato!")
                                     st.rerun()
             except Exception as e:
