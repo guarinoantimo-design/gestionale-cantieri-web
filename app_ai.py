@@ -2315,7 +2315,7 @@ def page_stampe():
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
-                                if nome_sel == "TUTTI":
+            if nome_sel == "TUTTI":
                     # ============================================================
                     # OTTIMIZZAZIONE: 2 query aggregate invece di 2×N
                     # ============================================================
