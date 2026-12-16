@@ -2315,31 +2315,75 @@ def page_stampe():
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
-                if nome_sel == "TUTTI":
-                    riepilogo = []
-                    with st.spinner(f"Calcolo riepilogo per tutti i soggetti ({len(lista)})..."):
-                        for nome in lista:
-                            try:
-                                df_sc_tmp = genera_sottoconto(tipo_interno, nome, e_data_ini, e_data_fin)
-                            except Exception:
-                                continue
-                            if df_sc_tmp is None or df_sc_tmp.empty:
-                                continue
-                            dare = float(df_sc_tmp['Dare'].sum())
-                            avere = float(df_sc_tmp['Avere'].sum())
-                            if abs(dare) < 0.01 and abs(avere) < 0.01:
-                                continue
-                            riepilogo.append({
-                                col_label: nome,
-                                "Dare": dare,
-                                "Avere": avere,
-                                "Saldo": dare - avere
-                            })
-                    
-                    if not riepilogo:
+                                if nome_sel == "TUTTI":
+                    # ============================================================
+                    # OTTIMIZZAZIONE: 2 query aggregate invece di 2×N
+                    # ============================================================
+                    with st.spinner(f"Calcolo riepilogo per tutti i soggetti..."):
+                        try:
+                            # ---------- QUERY 1: COSTI (Dare) ----------
+                            if tipo_interno == "Fornitore":
+                                res_costi = supabase.table("costo_materiali").select("fornitore, totale").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                df_costi_raw = pd.DataFrame(res_costi.data)
+                                if not df_costi_raw.empty:
+                                    df_costi_agg = df_costi_raw.groupby('fornitore', as_index=False)['totale'].sum()
+                                    df_costi_agg.columns = ['soggetto', 'Dare']
+                                else:
+                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
+
+                            elif tipo_interno == "Operaio":
+                                res_costi = supabase.table("costo_manodopera").select("operaio, totale").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                df_costi_raw = pd.DataFrame(res_costi.data)
+                                if not df_costi_raw.empty:
+                                    df_costi_agg = df_costi_raw.groupby('operaio', as_index=False)['totale'].sum()
+                                    df_costi_agg.columns = ['soggetto', 'Dare']
+                                else:
+                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
+
+                            else:  # Categoria Amministrativa
+                                res_costi = supabase.table("costo_amministrativo").select("descrizione, importo").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                df_costi_raw = pd.DataFrame(res_costi.data)
+                                if not df_costi_raw.empty:
+                                    df_costi_agg = df_costi_raw.groupby('descrizione', as_index=False)['importo'].sum()
+                                    df_costi_agg.columns = ['soggetto', 'Dare']
+                                else:
+                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
+
+                            # ---------- QUERY 2: PAGAMENTI (Avere) ----------
+                            tipo_pag_db = {"Fornitore": "Fornitore", "Operaio": "Operaio", "Categoria": "Amministrativo"}.get(tipo_interno, tipo_interno)
+                            res_pag = supabase.table("pagamenti").select("riferimento, importo").eq("tipo", tipo_pag_db).gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                            df_pag_raw = pd.DataFrame(res_pag.data)
+                            if not df_pag_raw.empty:
+                                df_pag_agg = df_pag_raw.groupby('riferimento', as_index=False)['importo'].sum()
+                                df_pag_agg.columns = ['soggetto', 'Avere']
+                            else:
+                                df_pag_agg = pd.DataFrame(columns=['soggetto', 'Avere'])
+
+                            # ---------- MERGE ----------
+                            df_rie = pd.merge(df_costi_agg, df_pag_agg, on='soggetto', how='outer')
+                            df_rie['Dare'] = pd.to_numeric(df_rie['Dare'], errors='coerce').fillna(0.0)
+                            df_rie['Avere'] = pd.to_numeric(df_rie['Avere'], errors='coerce').fillna(0.0)
+                            df_rie['Saldo'] = df_rie['Dare'] - df_rie['Avere']
+
+                            # Escludi soggetti senza movimenti (Dare e Avere entrambi ~0)
+                            df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01)]
+
+                            # Mantieni solo i soggetti presenti in anagrafica (stesso comportamento del vecchio codice)
+                            df_rie = df_rie[df_rie['soggetto'].isin(lista)]
+
+                            df_rie = df_rie.sort_values('Saldo', ascending=False).reset_index(drop=True)
+                            df_rie = df_rie.rename(columns={'soggetto': col_label})
+
+                        except Exception as e:
+                            st.error(f"Errore nel calcolo del riepilogo: {e}")
+                            df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
+
+                    # ============================================================
+                    # Da qui in poi il codice è identico a prima
+                    # ============================================================
+                    if df_rie.empty:
                         st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
                     else:
-                        df_rie = pd.DataFrame(riepilogo).sort_values(by="Saldo", ascending=False).reset_index(drop=True)
                         tot_dare = df_rie['Dare'].sum()
                         tot_avere = df_rie['Avere'].sum()
                         tot_saldo = df_rie['Saldo'].sum()
