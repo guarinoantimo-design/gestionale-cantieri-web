@@ -2519,7 +2519,7 @@ def page_stampe():
                             
                             df_rie['Saldo'] = df_rie['Dare'] - df_rie['Avere']
 
-                            df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01) | ((df_rie['Ore'].abs() >= 0.01) if is_operaio else False)]
+                            df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01)]
                             df_rie = df_rie[df_rie['soggetto'].isin(lista)]
                             df_rie = df_rie.sort_values('Saldo', ascending=False).reset_index(drop=True)
                             df_rie = df_rie.rename(columns={'soggetto': col_label})
