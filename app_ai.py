@@ -7,7 +7,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import io
-
 # Librerie per il PDF con gestione testo
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib import colors
@@ -1454,9 +1453,10 @@ def page_stampe():
     torna_alla_home()
     st.title("🖨️ Stampe e Report Personalizzati")
     
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
-        "📄 Costi per Cantiere", "👷 Costi per Operaio", "💸 Pagamenti", 
-        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze", "📋 Registro Generale Costi", "📑 Estratti Conto"
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+        "📄 Costi per Cantiere", "💸 Pagamenti",
+        "⚖️ Liquidità Cantiere", "💰 Incassi", "📅 Scadenze",
+        "📋 Registro Generale Costi", "📑 Estratti Conto"
     ])
     
     try: df_cantieri = get_cantieri()
@@ -1595,180 +1595,8 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
-    # --- TAB 2: COSTI PER OPERAIO ---
+    # --- TAB 2: PAGAMENTI ---
     with tab2:
-        st.subheader("Genera Report Costi per Operaio")
-        st.write("Questo report mostra il dettaglio delle ore, dei giorni equivalenti (ore/8) e dei costi per ogni singolo operaio. Non include i pagamenti: per quelli usa la scheda 'Pagamenti' o gli 'Estratti Conto'.")
-        
-        with st.container():
-            col_o1, col_o2 = st.columns(2)
-            o_data_ini = col_o1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="o_data_ini")
-            o_data_fin = col_o2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="o_data_fin")
-            
-            try:
-                df_op_list = get_operai()
-                opzioni_operai = ["Tutti gli operai"] + df_op_list['nome'].tolist()
-            except: opzioni_operai = ["Tutti gli operai"]
-            
-            o_filtro_operaio = st.selectbox("Seleziona Operaio", opzioni_operai, key="o_filtro_operaio")
-            
-            # ============================================================
-            # FASE 1: caricamento dati filtrati
-            # ============================================================
-            try:
-                query_man = supabase.table("costo_manodopera").select("*").gte("data", str(o_data_ini)).lte("data", str(o_data_fin))
-                if o_filtro_operaio != "Tutti gli operai": query_man = query_man.eq("operaio", o_filtro_operaio)
-                res_man = query_man.execute()
-                df_man = pd.DataFrame(res_man.data)
-                
-                if df_man.empty:
-                    st.warning("Nessun costo trovato con i filtri selezionati.")
-                else:
-                    df_man['cantiere_id'] = df_man['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) else 0)
-                    df_man['CantiereNome'] = df_man['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
-                    
-                    df_raggruppato = df_man.groupby(['operaio', 'cantiere_id', 'CantiereNome']).agg(
-                        Ore_Totali=('ore', 'sum'),
-                        Costo_Totale=('totale', 'sum')
-                    ).reset_index()
-                    df_raggruppato = df_raggruppato.sort_values(by=['operaio', 'CantiereNome'])
-                    
-                    # ============================================================
-                    # FASE 2: ANTEPRIMA RISULTATI (prima della stampa)
-                    # ============================================================
-                    st.markdown("### 🔍 Anteprima Risultati")
-                    st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
-                    
-                    tot_ore = float(df_raggruppato['Ore_Totali'].sum())
-                    tot_giorni = tot_ore / 8.0
-                    tot_costo = float(df_raggruppato['Costo_Totale'].sum())
-                    
-                    col_m1, col_m2, col_m3 = st.columns(3)
-                    col_m1.metric("Ore Totali", f"{tot_ore:,.1f}")
-                    col_m2.metric("Giorni Equivalenti (ore/8)", f"{tot_giorni:,.1f}")
-                    col_m3.metric("Costo Totale", f"€ {tot_costo:,.2f}")
-                    
-                    df_prev = df_raggruppato.copy()
-                    df_prev['Giorni'] = df_prev['Ore_Totali'] / 8.0
-                    df_prev_vis = df_prev[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].copy()
-                    df_prev_vis.columns = ['Operaio', 'Cantiere', 'Ore', 'Giorni (8h)', 'Costo (€)']
-                    
-                    st.dataframe(
-                        df_prev_vis.style.format({
-                            'Ore': '{:,.1f}',
-                            'Giorni (8h)': '{:,.1f}',
-                            'Costo (€)': '€ {:,.2f}'
-                        }),
-                        use_container_width=True,
-                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
-                    )
-                    
-                    st.divider()
-                    
-                    # ============================================================
-                    # FASE 3: STAMPA (PDF / Excel)
-                    # ============================================================
-                    col_btn1, col_btn2 = st.columns(2)
-                    btn_pdf_op = col_btn1.button("👷 Genera PDF Operai", type="primary", use_container_width=True)
-                    btn_excel_op = col_btn2.button("📊 Genera Excel Operai", type="secondary", use_container_width=True)
-                    
-                    if btn_pdf_op:
-                        filename = f"Riepilogo_Operai_{datetime.date.today()}.pdf"
-                        doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
-                        elements = []
-                        styles = getSampleStyleSheet()
-                        style_cell = ParagraphStyle('cell_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=0)
-                        style_num = ParagraphStyle('num_style', parent=styles['Normal'], fontSize=8, leading=10, alignment=2)
-                        
-                        def intestazione_pagina_operaio(canvas, doc):
-                            canvas.saveState()
-                            canvas.setFont('Helvetica', 8); canvas.setFillColor(colors.grey)
-                            canvas.drawString(30, 20, f"Riepilogo Costi Operai dal {formatta_data_italiana(o_data_ini)} al {formatta_data_italiana(o_data_fin)} | {o_filtro_operaio} | Pagina {doc.page}")
-                            canvas.restoreState()
-
-                        elements.append(Paragraph("Riepilogo Costi per Operaio", styles['Title']))
-                        elements.append(Paragraph(f"<b>Filtro:</b> {o_filtro_operaio}", styles['Normal']))
-                        elements.append(Spacer(1, 12))
-                        
-                        data_rows = [["Operaio", "Cantiere", "Ore", "Giorni (8h)", "Costo (€)"]]
-                        grand_total_ore, grand_total_giorni, grand_total_costo = 0.0, 0.0, 0.0
-                        operaio_corrente, subtotale_ore, subtotale_giorni, subtotale_costo = None, 0.0, 0.0, 0.0
-                        
-                        for _, r in df_raggruppato.iterrows():
-                            op = r['operaio']
-                            ore = float(r['Ore_Totali'])
-                            giorni = ore / 8.0
-                            
-                            # Chiudi il subtotale dell'operaio precedente
-                            if operaio_corrente is not None and op != operaio_corrente:
-                                data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
-                                data_rows.append(["", "", "", "", ""])
-                                subtotale_ore, subtotale_giorni, subtotale_costo = 0.0, 0.0, 0.0
-                            
-                            if op != operaio_corrente: operaio_corrente = op
-                            
-                            subtotale_ore += ore; subtotale_giorni += giorni; subtotale_costo += float(r['Costo_Totale'])
-                            grand_total_ore += ore; grand_total_giorni += giorni; grand_total_costo += float(r['Costo_Totale'])
-                            
-                            data_rows.append([
-                                Paragraph(str(op), style_cell),
-                                Paragraph(str(r['CantiereNome']), style_cell),
-                                Paragraph(f"{ore:,.1f}", style_num),
-                                Paragraph(f"{giorni:,.1f}", style_num),
-                                Paragraph(f"{r['Costo_Totale']:,.2f}", style_num)
-                            ])
-                        
-                        if operaio_corrente is not None:
-                            data_rows.append([f"TOTALE {operaio_corrente.upper()}", "", f"{subtotale_ore:.1f}", f"{subtotale_giorni:.1f}", f"{subtotale_costo:,.2f}"])
-                            data_rows.append(["", "", "", "", ""])
-                        
-                        if o_filtro_operaio == "Tutti gli operai":
-                            data_rows.append(["TOTALE GENERALE", "", f"{grand_total_ore:.1f}", f"{grand_total_giorni:.1f}", f"{grand_total_costo:,.2f}"])
-                        
-                        t = Table(data_rows, colWidths=[180, 170, 60, 70, 90], repeatRows=1)
-                        style_cmds = [
-                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
-                            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-                            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-                            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-                            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-                            ('FONTSIZE', (0, 0), (-1, 0), 9),
-                            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))
-                        ]
-                        for i, row in enumerate(data_rows):
-                            if str(row[0]).startswith("TOTALE") and row[0] != "TOTALE GENERALE":
-                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#EAECEE")))
-                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-                            elif row[0] == "TOTALE GENERALE":
-                                style_cmds.append(('BACKGROUND', (0, i), (-1, i), colors.HexColor("#D5F4E6")))
-                                style_cmds.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
-
-                        t.setStyle(TableStyle(style_cmds))
-                        elements.append(t)
-                        
-                        doc.build(elements, onFirstPage=intestazione_pagina_operaio, onLaterPages=intestazione_pagina_operaio)
-                        st.success("PDF generato con successo!")
-                        with open(filename, "rb") as f:
-                            st.download_button("⬇️ Scarica il PDF Operai", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_operai")
-                    
-                    if btn_excel_op:
-                        df_excel_op = df_raggruppato.copy()
-                        df_excel_op['Giorni'] = df_excel_op['Ore_Totali'] / 8.0
-                        df_excel_op = df_excel_op[['operaio', 'CantiereNome', 'Ore_Totali', 'Giorni', 'Costo_Totale']].rename(
-                            columns={
-                                'operaio': 'Operaio',
-                                'CantiereNome': 'Cantiere',
-                                'Ore_Totali': 'Ore',
-                                'Giorni': 'Giorni (8h)',
-                                'Costo_Totale': 'Costo (€)'
-                            }
-                        )
-                        scarica_excel(df_excel_op, f"Riepilogo_Operai_{datetime.date.today()}.xlsx", "xl_operai", "Operai")
-                        st.success("Excel generato con successo!")
-            except Exception as e:
-                st.error(f"Errore: {e}")
-    # --- TAB 3: PAGAMENTI ---
-    with tab3:
         st.subheader("Genera Report Pagamenti")
         st.write("Riepilogo dei pagamenti per destinatario (operaio, fornitore, categoria amministrativa). Per il dettaglio cronologico usa gli 'Estratti Conto'.")
         
@@ -1798,9 +1626,6 @@ def page_stampe():
                 except: lista_cat = ["Tutte le categorie"]
                 filtro_specifico = col_p4.selectbox("Seleziona Categoria", lista_cat, key="p_st_sel_cat")
 
-            # ============================================================
-            # FASE 1: caricamento dati filtrati
-            # ============================================================
             try:
                 tipo_db = "Tutti"
                 if p_tipo == "Operai": tipo_db = "Operaio"
@@ -1819,9 +1644,6 @@ def page_stampe():
                 if df_pag.empty:
                     st.warning("Nessun pagamento trovato con i filtri selezionati.")
                 else:
-                    # ============================================================
-                    # FASE 2: riepilogo + anteprima
-                    # ============================================================
                     ordine_tipi = {'Operaio': 0, 'Fornitore': 1, 'Amministrativo': 2}
                     
                     df_rie = df_pag.groupby(['tipo', 'riferimento']).agg(
@@ -1831,7 +1653,6 @@ def page_stampe():
                     df_rie['_ordine'] = df_rie['tipo'].map(ordine_tipi).fillna(99)
                     df_rie = df_rie.sort_values(['_ordine', 'Totale'], ascending=[True, False]).drop('_ordine', axis=1).reset_index(drop=True)
                     
-                    # Totali per categoria (dai dati filtrati)
                     tot_per_tipo = df_pag.groupby('tipo')['importo'].sum().to_dict()
                     n_per_tipo = df_pag.groupby('tipo')['importo'].count().to_dict()
                     tot_op = float(tot_per_tipo.get('Operaio', 0.0))
@@ -1870,14 +1691,10 @@ def page_stampe():
                     
                     st.divider()
                     
-                    # ============================================================
-                    # FASE 3: STAMPA (PDF / Excel)
-                    # ============================================================
                     col_btn1, col_btn2 = st.columns(2)
                     btn_pdf_pag = col_btn1.button("💸 Genera PDF Pagamenti", type="primary", use_container_width=True)
                     btn_excel_pag = col_btn2.button("📊 Genera Excel Pagamenti", type="secondary", use_container_width=True)
                     
-                    # Etichette per i totali di categoria
                     label_tipo = {
                         'Operaio': 'Totale Operai',
                         'Fornitore': 'Totale Fornitori',
@@ -1918,7 +1735,6 @@ def page_stampe():
                                 ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7"))
                             ]
                             
-                            # Dettaglio raggruppato per tipo (con subtotale inline)
                             for tipo_corrente in tipi_presenti:
                                 df_t = df_rie[df_rie['tipo'] == tipo_corrente]
                                 for _, r in df_t.iterrows():
@@ -1929,7 +1745,6 @@ def page_stampe():
                                         Paragraph(f"{r['Totale']:,.2f}", style_num)
                                     ])
                                 
-                                # Subtotali inline solo se il filtro è "Tutti" (altrimenti sarebbero ridondanti)
                                 if p_tipo == "Tutti":
                                     label_cat = label_tipo.get(tipo_corrente, f'Totale {tipo_corrente}')
                                     n_cat = int(n_per_tipo.get(tipo_corrente, 0))
@@ -1939,11 +1754,9 @@ def page_stampe():
                                     style_cmds.append(('BACKGROUND', (0, idx), (-1, idx), colors.HexColor("#EAECEE")))
                                     style_cmds.append(('FONTNAME', (0, idx), (-1, idx), 'Helvetica-Bold'))
                             
-                            # Riga vuota separatrice prima del totale generale
                             if p_tipo == "Tutti":
                                 data_rows.append(["", "", "", ""])
                             
-                            # Totale generale
                             data_rows.append(["TOTALE GENERALE", "", f"{n_pag_gen}", f"€ {tot_gen:,.2f}"])
                             grand_idx = len(data_rows) - 1
                             style_cmds.append(('BACKGROUND', (0, grand_idx), (-1, grand_idx), colors.HexColor("#D5F4E6")))
@@ -1988,8 +1801,8 @@ def page_stampe():
             except Exception as e:
                 st.error(f"Errore: {e}")
 
-    # --- TAB 4: LIQUIDITÀ CANTIERE ---
-    with tab4:
+    # --- TAB 3: LIQUIDITÀ CANTIERE ---
+    with tab3:
         st.subheader("Riepilogo Liquidità per Cantiere")
         with st.container():
             col_l1, col_l2 = st.columns(2)
@@ -2068,8 +1881,8 @@ def page_stampe():
                         scarica_excel(riepilogo_xl, f"Liquidita_Cantiere_{datetime.date.today()}.xlsx", "xl_liq", "Liquidità")
                         st.success(f"Excel generato con successo!")
 
-    # --- TAB 5: INCASSI ---
-    with tab5:
+    # --- TAB 4: INCASSI ---
+    with tab4:
         st.subheader("Genera Report Incassi")
         st.write("Riepilogo degli incassi (fatture) nel periodo selezionato. Verifica l'anteprima prima di generare il PDF.")
         
@@ -2089,7 +1902,7 @@ def page_stampe():
                 if df_inc.empty:
                     st.warning("Nessun incasso trovato con i filtri selezionati.")
                 else:
-                    df_inc['cantiere_id'] = df_inc['cantiere_id'].apply(lambda x: x if pd.notnull(x) else 0)
+                    df_inc['cantiere_id'] = df_inc['cantiere_id'].apply(lambda x: int(x) if pd.notnull(x) and str(x).isdigit() else 0)
                     df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if x != 0 else "Generale")
                     df_inc = df_inc.sort_values(by="data").reset_index(drop=True)
                     
@@ -2105,9 +1918,6 @@ def page_stampe():
                     n_fatture = len(df_inc)
                     iva_media = (tot_iva / tot_imp * 100) if tot_imp > 0 else 0.0
                     
-                    # ============================================================
-                    # ANTEPRIMA
-                    # ============================================================
                     st.markdown("### 🔍 Anteprima Risultati")
                     st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
                     
@@ -2142,9 +1952,6 @@ def page_stampe():
                     btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
                     btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
                     
-                    # ============================================================
-                    # PDF
-                    # ============================================================
                     if btn_pdf_inc:
                         try:
                             filename = f"Report_Incassi_{datetime.date.today()}.pdf"
@@ -2174,7 +1981,6 @@ def page_stampe():
                                     Paragraph(f"{r['totale']:,.2f}", style_num)
                                 ])
                             
-                            # Riga totali: sotto IVA (%) metto la media ponderata, senza simbolo €
                             data_rows.append([
                                 "", "", "TOTALE GENERALE",
                                 f"€ {tot_imp:,.2f}",
@@ -2202,9 +2008,6 @@ def page_stampe():
                         except Exception as e:
                             st.error(f"Errore PDF: {e}")
                     
-                    # ============================================================
-                    # EXCEL
-                    # ============================================================
                     if btn_excel_inc:
                         try:
                             df_excel_inc = df_inc.copy()
@@ -2220,7 +2023,6 @@ def page_stampe():
                                     'totale': 'Totale (€)'
                                 }
                             )
-                            # Riga totali anche nell'Excel
                             riga_tot = pd.DataFrame([{
                                 'Data': '', 'Cantiere': '', 'N. Fattura': 'TOTALE GENERALE',
                                 'Imponibile (€)': tot_imp, 'IVA (%)': iva_media,
@@ -2234,8 +2036,8 @@ def page_stampe():
             except Exception as e:
                 st.error(f"Errore: {e}")
 
-    # --- TAB 6: SCADENZE ---
-    with tab6:
+    # --- TAB 5: SCADENZE ---
+    with tab5:
         st.subheader("Genera Report Scadenze")
         with st.container():
             col_sc1, col_sc2 = st.columns(2)
@@ -2302,8 +2104,8 @@ def page_stampe():
                             st.success(f"Excel generato con successo!")
                 except Exception as e: st.error(f"Errore: {e}")
 
-        # --- TAB 7: REGISTRO GENERALE COSTI (SEMPLIFICATO) ---
-    with tab7:
+    # --- TAB 6: REGISTRO GENERALE COSTI ---
+    with tab6:
         st.subheader("Registro Generale dei Costi")
         st.write("Elenco di tutti i costi del periodo. Per il saldo per soggetto, consulta la scheda 'Sottoconti'.")
         
@@ -2316,7 +2118,6 @@ def page_stampe():
             c_cantiere = col_c3.selectbox("Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="c_cant_sel")
             c_tipologia = col_c4.selectbox("Tipologia", ["Tutti", "Personale", "Materiale", "Amministrativo"], key="c_tipo_sel")
             
-            # Filtro specifico dinamico in base alla tipologia (stessa UX del filtro Fornitore per Materiale)
             c_fornitore = "Tutti i fornitori"
             c_operaio = "Tutti gli operai"
             c_categoria = "Tutte le categorie"
@@ -2419,7 +2220,6 @@ def page_stampe():
 
                         elements.append(Paragraph("Registro Generale dei Costi", styles['Title']))
                         
-                        # Costruzione testo filtri (mostra solo i filtri attivi)
                         filter_text = f"Filtro: {c_cantiere[0]} | Tipologia: {c_tipologia}"
                         if c_tipologia in ["Tutti", "Materiale"] and c_fornitore != "Tutti i fornitori":
                             filter_text += f" | Fornitore: {c_fornitore}"
@@ -2478,8 +2278,8 @@ def page_stampe():
         except Exception as e:
             st.error(f"Errore nel caricamento dei dati: {e}")
 
-        # --- TAB 8: SOTTOCONTI ---
-    with tab8:
+    # --- TAB 7: SOTTOCONTI / ESTRATTI CONTO ---
+    with tab7:
         st.subheader("📑 Sottoconti (Mastri) / Estratti Conto")
         st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Seleziona **TUTTI** per ottenere solo il riepilogo Dare/Avere/Saldo per soggetto.")
         
@@ -2503,16 +2303,12 @@ def page_stampe():
             if not lista:
                 st.warning(f"Nessun {tipo_entita} presente in anagrafica.")
             else:
-                # Aggiungo l'opzione TUTTI come prima voce
                 lista_con_tutti = ["TUTTI"] + lista
                 nome_sel = st.selectbox(f"Seleziona {tipo_entita}", lista_con_tutti, key="sott_nome_sel")
                 
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 
-                # ============================================================
-                # RAMO "TUTTI": riepilogo Dare / Avere / Saldo per soggetto
-                # ============================================================
                 if nome_sel == "TUTTI":
                     riepilogo = []
                     with st.spinner(f"Calcolo riepilogo per tutti i soggetti ({len(lista)})..."):
@@ -2599,7 +2395,6 @@ def page_stampe():
                                     ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
                                     ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#ECF0F1")),
                                 ]
-                                # Evidenzia saldo positivo (da pagare) in rosso, negativo (credito) in verde
                                 for i, (_, r) in enumerate(df_rie.iterrows(), start=1):
                                     if r['Saldo'] > 0.01:
                                         style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#FADBD8")))
@@ -2616,9 +2411,6 @@ def page_stampe():
                             except Exception as e:
                                 st.error(f"Errore PDF: {e}")
                 
-                # ============================================================
-                # RAMO SINGOLO SOGGETTO: comportamento invariato
-                # ============================================================
                 else:
                     df_sc = genera_sottoconto(tipo_interno, nome_sel, e_data_ini, e_data_fin)
                     
