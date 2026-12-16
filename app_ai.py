@@ -2071,30 +2071,76 @@ def page_stampe():
     # --- TAB 5: INCASSI ---
     with tab5:
         st.subheader("Genera Report Incassi")
+        st.write("Riepilogo degli incassi (fatture) nel periodo selezionato. Verifica l'anteprima prima di generare il PDF.")
+        
         with st.container():
             col_i1, col_i2 = st.columns(2)
             i_data_ini = col_i1.date_input("Periodo Dal", value=datetime.date.today().replace(day=1), format="DD/MM/YYYY", key="i_data_ini")
             i_data_fin = col_i2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="i_data_fin")
             i_cantiere_nome = st.selectbox("Seleziona Cantiere", opzioni_cantieri, format_func=lambda x: x[0], key="i_cantiere_sel")
             
-            col_btn1, col_btn2 = st.columns(2)
-            btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
-            btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
-
-            if btn_pdf_inc or btn_excel_inc:
-                try:
-                    query = supabase.table("incassi").select("*").gte("data", str(i_data_ini)).lte("data", str(i_data_fin))
-                    if i_cantiere_nome[1] != 0: query = query.eq("cantiere_id", i_cantiere_nome[1])
+            # ============================================================
+            # FASE 1: caricamento dati filtrati
+            # ============================================================
+            try:
+                query = supabase.table("incassi").select("*").gte("data", str(i_data_ini)).lte("data", str(i_data_fin))
+                if i_cantiere_nome[1] != 0: query = query.eq("cantiere_id", i_cantiere_nome[1])
+                
+                res_inc = query.execute()
+                df_inc = pd.DataFrame(res_inc.data)
+                
+                if df_inc.empty:
+                    st.warning("Nessun incasso trovato con i filtri selezionati.")
+                else:
+                    df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
+                    df_inc = df_inc.sort_values(by="data")
                     
-                    res_inc = query.execute()
-                    df_inc = pd.DataFrame(res_inc.data)
+                    # ============================================================
+                    # FASE 2: ANTEPRIMA RISULTATI
+                    # ============================================================
+                    st.markdown("### 🔍 Anteprima Risultati")
+                    st.caption("Verifica i dati filtrati prima di generare il PDF o l'Excel.")
                     
-                    if df_inc.empty: st.warning("Nessun incasso trovato.")
-                    else:
-                        df_inc['CantiereNome'] = df_inc['cantiere_id'].apply(lambda x: cant_map.get(x, "Generale") if pd.notnull(x) else "Generale")
-                        df_inc = df_inc.sort_values(by="data")
-                        
-                        if btn_pdf_inc:
+                    tot_imp = float(df_inc['imponibile'].sum())
+                    tot_iva = float(df_inc['iva'].sum())
+                    tot_tot = float(df_inc['totale'].sum())
+                    n_fatture = len(df_inc)
+                    
+                    col_m1, col_m2 = st.columns(2)
+                    col_m1.metric("N° Fatture/Incassi", f"{n_fatture}")
+                    col_m2.metric("Totale Generale", f"€ {tot_tot:,.2f}")
+                    
+                    col_m3, col_m4, col_m5 = st.columns(3)
+                    col_m3.metric("Totale Imponibile", f"€ {tot_imp:,.2f}")
+                    col_m4.metric("IVA Media", f"{(tot_iva / tot_imp * 100) if tot_imp > 0 else 0:.1f}%")
+                    col_m5.metric("Totale IVA", f"€ {tot_iva:,.2f}")
+                    
+                    df_prev = df_inc.copy()
+                    df_prev['Data_it'] = df_prev['data'].apply(formatta_data_italiana)
+                    df_prev_vis = df_prev[['Data_it', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].copy()
+                    df_prev_vis.columns = ['Data', 'Cantiere', 'N. Fattura', 'Imponibile (€)', 'IVA (%)', 'Totale (€)']
+                    
+                    st.dataframe(
+                        df_prev_vis.style.format({
+                            'Imponibile (€)': '€ {:,.2f}',
+                            'IVA (%)': '{:,.1f}',
+                            'Totale (€)': '€ {:,.2f}'
+                        }),
+                        use_container_width=True,
+                        height=min(500, 35 * (len(df_prev_vis) + 1) + 40)
+                    )
+                    
+                    st.divider()
+                    
+                    # ============================================================
+                    # FASE 3: STAMPA (PDF / Excel)
+                    # ============================================================
+                    col_btn1, col_btn2 = st.columns(2)
+                    btn_pdf_inc = col_btn1.button("💰 Genera PDF Incassi", type="primary", use_container_width=True)
+                    btn_excel_inc = col_btn2.button("📊 Genera Excel Incassi", type="secondary", use_container_width=True)
+                    
+                    if btn_pdf_inc:
+                        try:
                             filename = f"Report_Incassi_{datetime.date.today()}.pdf"
                             doc = SimpleDocTemplate(filename, pagesize=landscape(A4))
                             elements = []
@@ -2111,28 +2157,57 @@ def page_stampe():
                             elements.append(Spacer(1, 12))
                             
                             data_rows = [["Data", "Cantiere", "N. Fattura", "Imponibile (€)", "IVA (%)", "Totale (€)"]]
-                            tot_imp, tot_iva, tot_tot = 0.0, 0.0, 0.0
                             for _, r in df_inc.iterrows():
-                                data_rows.append([formatta_data_italiana(r['data']), Paragraph(str(r['CantiereNome']), style_cell), Paragraph(str(r['fattura']), style_cell), Paragraph(f"{r['imponibile']:,.2f}", style_num), Paragraph(f"{r['iva']:,.1f}", style_num), Paragraph(f"{r['totale']:,.2f}", style_num)])
-                                tot_imp += float(r['imponibile']); tot_iva += float(r['iva']); tot_tot += float(r['totale'])
+                                data_rows.append([
+                                    formatta_data_italiana(r['data']),
+                                    Paragraph(str(r['CantiereNome']), style_cell),
+                                    Paragraph(str(r['fattura']), style_cell),
+                                    Paragraph(f"{r['imponibile']:,.2f}", style_num),
+                                    Paragraph(f"{r['iva']:,.1f}", style_num),
+                                    Paragraph(f"{r['totale']:,.2f}", style_num)
+                                ])
                                 
                             data_rows.append(["", "", "TOTALE GENERALE", f"€ {tot_imp:,.2f}", f"€ {tot_iva:,.1f}", f"€ {tot_tot:,.2f}"])
                             
                             t = Table(data_rows, colWidths=[70, 150, 100, 90, 70, 90], repeatRows=1)
-                            t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")), ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke), ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")), ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")), ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold')]))
+                            t.setStyle(TableStyle([
+                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
+                                ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                                ('BACKGROUND', (0, 1), (-1, -2), colors.HexColor("#F4F6F7")),
+                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#BDC3C7")),
+                                ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+                                ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#D5F4E6"))
+                            ]))
                             elements.append(t)
                             doc.build(elements, onFirstPage=intestazione_pagina_incassi, onLaterPages=intestazione_pagina_incassi)
-                            st.success(f"PDF generato con successo!")
+                            st.success("PDF generato con successo!")
                             with open(filename, "rb") as f: st.download_button("⬇️ Scarica il PDF Incassi", data=f, file_name=filename, mime="application/pdf", key="dl_pdf_incassi")
-                        
-                        if btn_excel_inc:
+                        except Exception as e:
+                            st.error(f"Errore PDF: {e}")
+                    
+                    if btn_excel_inc:
+                        try:
                             df_excel_inc = df_inc.copy()
                             df_excel_inc['data'] = pd.to_datetime(df_excel_inc['data']).dt.strftime('%d/%m/%Y')
-                            df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].rename(columns={'data':'Data', 'CantiereNome':'Cantiere', 'fattura':'N. Fattura', 'imponibile':'Imponibile (€)', 'iva':'IVA (%)', 'totale':'Totale (€)'})
-                            
+                            df_excel_inc = df_excel_inc[['data', 'CantiereNome', 'fattura', 'imponibile', 'iva', 'totale']].rename(
+                                columns={
+                                    'data': 'Data',
+                                    'CantiereNome': 'Cantiere',
+                                    'fattura': 'N. Fattura',
+                                    'imponibile': 'Imponibile (€)',
+                                    'iva': 'IVA (%)',
+                                    'totale': 'Totale (€)'
+                                }
+                            )
                             scarica_excel(df_excel_inc, f"Report_Incassi_{datetime.date.today()}.xlsx", "xl_incassi", "Incassi")
-                            st.success(f"Excel generato con successo!")
-                except Exception as e: st.error(f"Errore: {e}")
+                            st.success("Excel generato con successo!")
+                        except Exception as e:
+                            st.error(f"Errore Excel: {e}")
+            except Exception as e:
+                st.error(f"Errore: {e}")
 
     # --- TAB 6: SCADENZE ---
     with tab6:
