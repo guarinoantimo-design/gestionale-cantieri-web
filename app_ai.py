@@ -772,13 +772,16 @@ def page_costi():
     if "costo_da_modificare" not in st.session_state: st.session_state.costo_da_modificare = None
 
     if not st.session_state.is_viewer:
-        tab1, tab2, tab3 = st.tabs(["Costo Personale", "Costo Materiale", "Costo Amministrativo"])
-        
-        with tab1:
-            is_modifying = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("M-")
-            if is_modifying:
+        # ============================================================
+        # MODALITÀ MODIFICA: nasconde le tab e mostra solo il form
+        # ============================================================
+        if st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare:
+            id_mod = st.session_state.costo_da_modificare
+            prefix = id_mod.split("-")[0]
+            real_id = int(id_mod.split("-")[1])
+            
+            if prefix == "M":
                 st.subheader("✏️ Modifica Costo Personale")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_manodopera").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -801,30 +804,14 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
-                st.subheader("Registra Ore")
-                col1, col2 = st.columns(2)
-                data_m = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_manodopera")
-                cantiere_m = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_manodopera")
-                if not df_operai.empty:
-                    col3, col4 = st.columns(2)
-                    operaio_sel = col3.selectbox("Operaio", df_operai['nome'].tolist(), key="op_manodopera")
-                    if operaio_sel:
-                        match_op = df_operai[df_operai['nome'] == operaio_sel]
-                        col3.info(f"Tipo: **{match_op['tipo'].values[0]}**")
-                        costo_orario = col4.number_input("Costo Orario (€)", min_value=0.0, step=1.0, value=float(match_op['costo_orario'].values[0]), key=f"costo_{operaio_sel}")
-                        ore = st.number_input("Ore", min_value=0.0, step=0.5, key="ore")
-                        desc = st.text_input("Descrizione", key="desc_lav")
-                        if st.button("Salva Costo Personale", type="primary"):
-                            if ore > 0:
-                                supabase.table("costo_manodopera").insert({"data": data_m.strftime('%Y-%m-%d'), "cantiere_id": int(cantiere_m), "operaio": operaio_sel, "descrizione": desc or "", "ore": float(ore), "costo_orario": float(costo_orario), "totale": float(ore) * float(costo_orario)}).execute()
-                                st.success("Costo salvato!"); st.rerun()
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
 
-        with tab2:
-            is_modifying_mat = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("Mat-")
-            if is_modifying_mat:
+            elif prefix == "Mat":
                 st.subheader("✏️ Modifica Costo Materiale")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_materiali").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -836,7 +823,7 @@ def page_costi():
                         col3, col4 = st.columns(2)
                         idx_forn = df_fornitori['nome'].tolist().index(row['fornitore']) if row['fornitore'] in df_fornitori['nome'].tolist() else 0
                         m_fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), index=idx_forn)
-                        m_doc = col4.text_input("N. Documento", value=row['documento'])
+                        m_doc = col4.text_input("N. Documento", value=row['documento'] or "")
                         col5, col6 = st.columns(2)
                         m_imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, value=float(row['imponibile']))
                         m_iva = col6.number_input("IVA (%)", min_value=0.0, value=float(row['iva']), step=1.0)
@@ -849,28 +836,14 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
-                with st.form("form_mat", clear_on_submit=True):
-                    st.subheader("Registra Materiale")
-                    col1, col2 = st.columns(2)
-                    data_mat = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_mat")
-                    cantiere_mat = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_mat")
-                    if not df_fornitori.empty:
-                        col3, col4 = st.columns(2)
-                        fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), key="forn_mat")
-                        doc = col4.text_input("N. Documento", key="doc_mat")
-                        col5, col6 = st.columns(2)
-                        imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, key="imp_mat")
-                        iva = col6.number_input("IVA (%)", min_value=0.0, value=22.0, step=1.0, key="iva_mat")
-                        if st.form_submit_button("Salva Materiale"):
-                            supabase.table("costo_materiali").insert({"data": data_mat.strftime('%Y-%m-%d'), "cantiere_id": cantiere_mat, "fornitore": fornitore, "documento": doc, "imponibile": imp, "iva": iva, "totale": imp + (imp * iva / 100)}).execute()
-                            st.success("Costo registrato!"); st.rerun()
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
 
-        with tab3:
-            is_modifying_amm = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("Amm-")
-            if is_modifying_amm:
+            elif prefix == "Amm":
                 st.subheader("✏️ Modifica Costo Amministrativo")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_amministrativo").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -890,7 +863,54 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
+        else:
+            # ============================================================
+            # MODALITÀ INSERIMENTO (TABS)
+            # ============================================================
+            tab1, tab2, tab3 = st.tabs(["Costo Personale", "Costo Materiale", "Costo Amministrativo"])
+            
+            with tab1:
+                st.subheader("Registra Ore")
+                col1, col2 = st.columns(2)
+                data_m = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_manodopera")
+                cantiere_m = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_manodopera")
+                if not df_operai.empty:
+                    col3, col4 = st.columns(2)
+                    operaio_sel = col3.selectbox("Operaio", df_operai['nome'].tolist(), key="op_manodopera")
+                    if operaio_sel:
+                        match_op = df_operai[df_operai['nome'] == operaio_sel]
+                        col3.info(f"Tipo: **{match_op['tipo'].values[0]}**")
+                        costo_orario = col4.number_input("Costo Orario (€)", min_value=0.0, step=1.0, value=float(match_op['costo_orario'].values[0]), key=f"costo_{operaio_sel}")
+                        ore = st.number_input("Ore", min_value=0.0, step=0.5, key="ore")
+                        desc = st.text_input("Descrizione", key="desc_lav")
+                        if st.button("Salva Costo Personale", type="primary"):
+                            if ore > 0:
+                                supabase.table("costo_manodopera").insert({"data": data_m.strftime('%Y-%m-%d'), "cantiere_id": int(cantiere_m), "operaio": operaio_sel, "descrizione": desc or "", "ore": float(ore), "costo_orario": float(costo_orario), "totale": float(ore) * float(costo_orario)}).execute()
+                                st.success("Costo salvato!"); st.rerun()
+
+            with tab2:
+                with st.form("form_mat", clear_on_submit=True):
+                    st.subheader("Registra Materiale")
+                    col1, col2 = st.columns(2)
+                    data_mat = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_mat")
+                    cantiere_mat = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_mat")
+                    if not df_fornitori.empty:
+                        col3, col4 = st.columns(2)
+                        fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), key="forn_mat")
+                        doc = col4.text_input("N. Documento", key="doc_mat")
+                        col5, col6 = st.columns(2)
+                        imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, key="imp_mat")
+                        iva = col6.number_input("IVA (%)", min_value=0.0, value=22.0, step=1.0, key="iva_mat")
+                        if st.form_submit_button("Salva Materiale"):
+                            supabase.table("costo_materiali").insert({"data": data_mat.strftime('%Y-%m-%d'), "cantiere_id": cantiere_mat, "fornitore": fornitore, "documento": doc, "imponibile": imp, "iva": iva, "totale": imp + (imp * iva / 100)}).execute()
+                            st.success("Costo registrato!"); st.rerun()
+
+            with tab3:
                 st.subheader("Registra Costo Amministrativo")
                 try: lista_cat = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
                 except: lista_cat = []
@@ -907,6 +927,7 @@ def page_costi():
     else:
         st.info("Modalità Sola Lettura: non puoi inserire o modificare costi.")
 
+    # === ELENCO COSTI (invariato) ===
     st.divider()
     st.subheader("📋 Elenco Costi Registrati")
     with st.expander("🔍 Filtra i costi", expanded=True):
