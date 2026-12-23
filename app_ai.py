@@ -2455,7 +2455,7 @@ def page_stampe():
         with st.container():
             col_e1, col_e2 = st.columns(2)
             e_data_ini = col_e1.date_input("Periodo Dal", value=datetime.date.today().replace(month=1, day=1), format="DD/MM/YYYY", key="sott_data_ini")
-            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today(), format="DD/MM/YYYY", key="sott_data_fin")
+            e_data_fin = col_e2.date_input("Periodo Al", value=datetime.date.today().replace(month=12, day=31), format="DD/MM/YYYY", key="sott_data_fin")
             
             tipo_entita = st.selectbox("Tipo Soggetto", ["Fornitore", "Operaio", "Categoria Amministrativa"], key="sott_tipo")
             
