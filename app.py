@@ -531,9 +531,13 @@ def page_riepilogo():
 
     st.divider()
 
-    # === SEZIONE 2: VISUALIZZA ED ELIMINA PAGAMENTI (CON FILTRI) ===
+    # === SEZIONE 2: VISUALIZZA, MODIFICA ED ELIMINA PAGAMENTI (CON FILTRI) ===
     if not st.session_state.is_viewer:
-        with st.expander("🔍 Visualizza ed Elimina Pagamenti", expanded=True):
+        # Inizializza la variabile di stato per il pagamento in modifica
+        if 'edit_pag_id' not in st.session_state:
+            st.session_state.edit_pag_id = None
+        
+        with st.expander("🔍 Visualizza, Modifica ed Elimina Pagamenti", expanded=True):
             try:
                 res_pag = supabase.table("pagamenti").select("*").order("data", desc=True).execute()
                 df_pag = pd.DataFrame(res_pag.data)
@@ -579,6 +583,91 @@ def page_riepilogo():
                     if testo_f:
                         df_pag = df_pag[df_pag['descrizione'].fillna("").str.contains(testo_f, case=False, na=False)]
                     
+                    # ============================================================
+                    # FORM DI MODIFICA PAGAMENTO (visibile solo se un pagamento è in modifica)
+                    # ============================================================
+                    if st.session_state.edit_pag_id is not None:
+                        res_edit = supabase.table("pagamenti").select("*").eq("id", st.session_state.edit_pag_id).execute()
+                        if not res_edit.data:
+                            # Pagamento non trovato (es. eliminato in altro modo): reset
+                            st.session_state.edit_pag_id = None
+                        else:
+                            pag_sel = res_edit.data[0]
+                            st.markdown(f"#### ✏️ Modifica Pagamento ID {pag_sel['id']}")
+                            
+                            col_e1, col_e2, col_e3 = st.columns(3)
+                            edit_data = col_e1.date_input(
+                                "Data",
+                                value=pd.to_datetime(pag_sel['data']).date(),
+                                format="DD/MM/YYYY",
+                                key=f"edit_data_{pag_sel['id']}"
+                            )
+                            edit_importo = col_e2.number_input(
+                                "Importo (€)",
+                                min_value=0.01,
+                                value=float(pag_sel['importo']),
+                                step=10.0,
+                                key=f"edit_imp_{pag_sel['id']}"
+                            )
+                            
+                            tipi_pag = ["Operaio", "Fornitore", "Amministrativo"]
+                            idx_tipo = tipi_pag.index(pag_sel['tipo']) if pag_sel['tipo'] in tipi_pag else 0
+                            edit_tipo = col_e3.selectbox("Tipo", tipi_pag, index=idx_tipo, key=f"edit_tipo_{pag_sel['id']}")
+                            
+                            # Lista beneficiari coerente col tipo selezionato
+                            if edit_tipo == "Operaio":
+                                try: lista_rif = get_operai()['nome'].tolist()
+                                except: lista_rif = []
+                            elif edit_tipo == "Fornitore":
+                                try: lista_rif = get_fornitori()['nome'].tolist()
+                                except: lista_rif = []
+                            else:
+                                try: lista_rif = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
+                                except: lista_rif = []
+                            
+                            # Se siamo ancora sul tipo originale, preserviamo il riferimento
+                            # anche se non fosse più in anagrafica (per non perderlo)
+                            if edit_tipo == pag_sel['tipo'] and pag_sel['riferimento'] not in lista_rif:
+                                lista_rif = [pag_sel['riferimento']] + lista_rif
+                            
+                            if not lista_rif:
+                                lista_rif = [pag_sel['riferimento']]
+                            
+                            idx_rif = lista_rif.index(pag_sel['riferimento']) if pag_sel['riferimento'] in lista_rif else 0
+                            # La chiave include edit_tipo: cambiando tipo si resetta il selectbox
+                            # e l'index punta al primo elemento della nuova lista
+                            edit_rif = st.selectbox(
+                                "Beneficiario / Categoria",
+                                lista_rif,
+                                index=idx_rif,
+                                key=f"edit_rif_{pag_sel['id']}_{edit_tipo}"
+                            )
+                            
+                            edit_desc = st.text_input(
+                                "Descrizione",
+                                value=pag_sel['descrizione'] or "",
+                                key=f"edit_desc_{pag_sel['id']}"
+                            )
+                            
+                            col_b1, col_b2 = st.columns(2)
+                            if col_b1.button("💾 Salva Modifiche", type="primary", use_container_width=True, key=f"edit_save_{pag_sel['id']}"):
+                                supabase.table("pagamenti").update({
+                                    "data": edit_data.strftime('%Y-%m-%d'),
+                                    "tipo": edit_tipo,
+                                    "riferimento": edit_rif,
+                                    "importo": edit_importo,
+                                    "descrizione": edit_desc or "Pagamento Generale"
+                                }).eq("id", pag_sel['id']).execute()
+                                st.session_state.edit_pag_id = None
+                                st.success(f"Pagamento ID {pag_sel['id']} aggiornato!")
+                                st.rerun()
+                            if col_b2.button("❌ Annulla", use_container_width=True, key=f"edit_cancel_{pag_sel['id']}"):
+                                st.session_state.edit_pag_id = None
+                                st.rerun()
+                            
+                            st.divider()
+                    
+                    # --- ORDINAMENTO E VISUALIZZAZIONE LISTA ---
                     df_pag = df_pag.sort_values('data_obj', ascending=False).reset_index(drop=True)
                     
                     if df_pag.empty:
@@ -587,27 +676,34 @@ def page_riepilogo():
                         st.markdown(f"**{len(df_pag)} pagamenti trovati** — Totale filtrato: **€ {df_pag['importo'].sum():,.2f}**")
                         
                         # Intestazione della tabella
-                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                        col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns([1, 1.2, 1.5, 2.3, 1.2, 0.9])
                         col_h1.markdown("**Data**")
                         col_h2.markdown("**Tipo**")
                         col_h3.markdown("**Beneficiario**")
                         col_h4.markdown("**Descrizione**")
                         col_h5.markdown("**Importo (€)**")
-                        col_h6.markdown("**Az.**")
+                        col_h6.markdown("**Azioni**")
                         st.divider()
                         
-                        # Una riga per ogni pagamento, con pulsante di eliminazione
+                        # Una riga per ogni pagamento, con pulsanti di modifica ed eliminazione
                         for _, row in df_pag.iterrows():
-                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.5, 1.2, 0.6])
+                            col_1, col_2, col_3, col_4, col_5, col_6 = st.columns([1, 1.2, 1.5, 2.3, 1.2, 0.9])
                             col_1.write(formatta_data_italiana(row['data']))
                             col_2.write(str(row['tipo']))
                             col_3.write(str(row['riferimento']))
                             col_4.write(str(row['descrizione'] or ""))
                             col_5.write(f"€ {float(row['importo']):,.2f}")
                             with col_6:
-                                if st.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
+                                col_ae, col_ad = st.columns(2)
+                                if col_ae.button("✏️", key=f"edit_pag_{row['id']}", help=f"Modifica pagamento ID {row['id']}"):
+                                    st.session_state.edit_pag_id = row['id']
+                                    st.rerun()
+                                if col_ad.button("🗑️", key=f"del_pag_{row['id']}", help=f"Elimina pagamento ID {row['id']}"):
                                     supabase.table("scadenze").delete().eq("pagamento_rif_id", row['id']).execute()
                                     supabase.table("pagamenti").delete().eq("id", row['id']).execute()
+                                    # Se stavo modificando proprio questo pagamento, chiudi il form
+                                    if st.session_state.get('edit_pag_id') == row['id']:
+                                        st.session_state.edit_pag_id = None
                                     st.success(f"Pagamento ID {row['id']} eliminato!")
                                     st.rerun()
             except Exception as e:
@@ -676,13 +772,16 @@ def page_costi():
     if "costo_da_modificare" not in st.session_state: st.session_state.costo_da_modificare = None
 
     if not st.session_state.is_viewer:
-        tab1, tab2, tab3 = st.tabs(["Costo Personale", "Costo Materiale", "Costo Amministrativo"])
-        
-        with tab1:
-            is_modifying = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("M-")
-            if is_modifying:
+        # ============================================================
+        # MODALITÀ MODIFICA: nasconde le tab e mostra solo il form
+        # ============================================================
+        if st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare:
+            id_mod = st.session_state.costo_da_modificare
+            prefix = id_mod.split("-")[0]
+            real_id = int(id_mod.split("-")[1])
+            
+            if prefix == "M":
                 st.subheader("✏️ Modifica Costo Personale")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_manodopera").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -705,30 +804,14 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
-                st.subheader("Registra Ore")
-                col1, col2 = st.columns(2)
-                data_m = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_manodopera")
-                cantiere_m = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_manodopera")
-                if not df_operai.empty:
-                    col3, col4 = st.columns(2)
-                    operaio_sel = col3.selectbox("Operaio", df_operai['nome'].tolist(), key="op_manodopera")
-                    if operaio_sel:
-                        match_op = df_operai[df_operai['nome'] == operaio_sel]
-                        col3.info(f"Tipo: **{match_op['tipo'].values[0]}**")
-                        costo_orario = col4.number_input("Costo Orario (€)", min_value=0.0, step=1.0, value=float(match_op['costo_orario'].values[0]), key=f"costo_{operaio_sel}")
-                        ore = st.number_input("Ore", min_value=0.0, step=0.5, key="ore")
-                        desc = st.text_input("Descrizione", key="desc_lav")
-                        if st.button("Salva Costo Personale", type="primary"):
-                            if ore > 0:
-                                supabase.table("costo_manodopera").insert({"data": data_m.strftime('%Y-%m-%d'), "cantiere_id": int(cantiere_m), "operaio": operaio_sel, "descrizione": desc or "", "ore": float(ore), "costo_orario": float(costo_orario), "totale": float(ore) * float(costo_orario)}).execute()
-                                st.success("Costo salvato!"); st.rerun()
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
 
-        with tab2:
-            is_modifying_mat = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("Mat-")
-            if is_modifying_mat:
+            elif prefix == "Mat":
                 st.subheader("✏️ Modifica Costo Materiale")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_materiali").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -740,7 +823,7 @@ def page_costi():
                         col3, col4 = st.columns(2)
                         idx_forn = df_fornitori['nome'].tolist().index(row['fornitore']) if row['fornitore'] in df_fornitori['nome'].tolist() else 0
                         m_fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), index=idx_forn)
-                        m_doc = col4.text_input("N. Documento", value=row['documento'])
+                        m_doc = col4.text_input("N. Documento", value=row['documento'] or "")
                         col5, col6 = st.columns(2)
                         m_imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, value=float(row['imponibile']))
                         m_iva = col6.number_input("IVA (%)", min_value=0.0, value=float(row['iva']), step=1.0)
@@ -753,28 +836,14 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
-                with st.form("form_mat", clear_on_submit=True):
-                    st.subheader("Registra Materiale")
-                    col1, col2 = st.columns(2)
-                    data_mat = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_mat")
-                    cantiere_mat = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_mat")
-                    if not df_fornitori.empty:
-                        col3, col4 = st.columns(2)
-                        fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), key="forn_mat")
-                        doc = col4.text_input("N. Documento", key="doc_mat")
-                        col5, col6 = st.columns(2)
-                        imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, key="imp_mat")
-                        iva = col6.number_input("IVA (%)", min_value=0.0, value=22.0, step=1.0, key="iva_mat")
-                        if st.form_submit_button("Salva Materiale"):
-                            supabase.table("costo_materiali").insert({"data": data_mat.strftime('%Y-%m-%d'), "cantiere_id": cantiere_mat, "fornitore": fornitore, "documento": doc, "imponibile": imp, "iva": iva, "totale": imp + (imp * iva / 100)}).execute()
-                            st.success("Costo registrato!"); st.rerun()
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
 
-        with tab3:
-            is_modifying_amm = st.session_state.modifica_costo_attiva and st.session_state.costo_da_modificare and st.session_state.costo_da_modificare.startswith("Amm-")
-            if is_modifying_amm:
+            elif prefix == "Amm":
                 st.subheader("✏️ Modifica Costo Amministrativo")
-                real_id = int(st.session_state.costo_da_modificare.split("-")[1])
                 res = supabase.table("costo_amministrativo").select("*").eq("id", real_id).execute()
                 if res.data:
                     row = res.data[0]
@@ -794,7 +863,54 @@ def page_costi():
                         if col_btn2.form_submit_button("Annulla"):
                             st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
                             st.rerun()
-            else:
+                else:
+                    st.error("Costo non trovato (forse è stato eliminato).")
+                    if st.button("Torna alla lista"):
+                        st.session_state.modifica_costo_attiva = False; st.session_state.costo_da_modificare = None
+                        st.rerun()
+        else:
+            # ============================================================
+            # MODALITÀ INSERIMENTO (TABS)
+            # ============================================================
+            tab1, tab2, tab3 = st.tabs(["Costo Personale", "Costo Materiale", "Costo Amministrativo"])
+            
+            with tab1:
+                st.subheader("Registra Ore")
+                col1, col2 = st.columns(2)
+                data_m = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_manodopera")
+                cantiere_m = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_manodopera")
+                if not df_operai.empty:
+                    col3, col4 = st.columns(2)
+                    operaio_sel = col3.selectbox("Operaio", df_operai['nome'].tolist(), key="op_manodopera")
+                    if operaio_sel:
+                        match_op = df_operai[df_operai['nome'] == operaio_sel]
+                        col3.info(f"Tipo: **{match_op['tipo'].values[0]}**")
+                        costo_orario = col4.number_input("Costo Orario (€)", min_value=0.0, step=1.0, value=float(match_op['costo_orario'].values[0]), key=f"costo_{operaio_sel}")
+                        ore = st.number_input("Ore", min_value=0.0, step=0.5, key="ore")
+                        desc = st.text_input("Descrizione", key="desc_lav")
+                        if st.button("Salva Costo Personale", type="primary"):
+                            if ore > 0:
+                                supabase.table("costo_manodopera").insert({"data": data_m.strftime('%Y-%m-%d'), "cantiere_id": int(cantiere_m), "operaio": operaio_sel, "descrizione": desc or "", "ore": float(ore), "costo_orario": float(costo_orario), "totale": float(ore) * float(costo_orario)}).execute()
+                                st.success("Costo salvato!"); st.rerun()
+
+            with tab2:
+                with st.form("form_mat", clear_on_submit=True):
+                    st.subheader("Registra Materiale")
+                    col1, col2 = st.columns(2)
+                    data_mat = col1.date_input("Data", datetime.date.today(), format="DD/MM/YYYY", key="data_mat")
+                    cantiere_mat = col2.selectbox("Cantiere", df_cantieri['id'].tolist(), format_func=lambda x: df_cantieri[df_cantieri['id']==x]['indirizzo'].values[0], key="cant_mat")
+                    if not df_fornitori.empty:
+                        col3, col4 = st.columns(2)
+                        fornitore = col3.selectbox("Fornitore", df_fornitori['nome'].tolist(), key="forn_mat")
+                        doc = col4.text_input("N. Documento", key="doc_mat")
+                        col5, col6 = st.columns(2)
+                        imp = col5.number_input("Imponibile (€)", min_value=0.0, step=10.0, key="imp_mat")
+                        iva = col6.number_input("IVA (%)", min_value=0.0, value=22.0, step=1.0, key="iva_mat")
+                        if st.form_submit_button("Salva Materiale"):
+                            supabase.table("costo_materiali").insert({"data": data_mat.strftime('%Y-%m-%d'), "cantiere_id": cantiere_mat, "fornitore": fornitore, "documento": doc, "imponibile": imp, "iva": iva, "totale": imp + (imp * iva / 100)}).execute()
+                            st.success("Costo registrato!"); st.rerun()
+
+            with tab3:
                 st.subheader("Registra Costo Amministrativo")
                 try: lista_cat = [c['nome'] for c in supabase.table("categorie_amministrative").select("nome").execute().data]
                 except: lista_cat = []
@@ -811,6 +927,7 @@ def page_costi():
     else:
         st.info("Modalità Sola Lettura: non puoi inserire o modificare costi.")
 
+    # === ELENCO COSTI (invariato) ===
     st.divider()
     st.subheader("📋 Elenco Costi Registrati")
     with st.expander("🔍 Filtra i costi", expanded=True):
@@ -986,6 +1103,7 @@ def page_incassi():
             st.markdown(f"### Totale Incassi Filtrati: **€ {df['totale'].sum():,.2f}** (Imponibile: € {df['imponibile'].sum():,.2f})")
 
 def page_scadenze():
+    import calendar
     torna_alla_home()
     st.title("📅 Gestione Scadenze e Pagamenti Emessi")
     st.write("Registra Assegni, Ri.Ba., Effetti e altre scadenze future.")
@@ -1005,31 +1123,95 @@ def page_scadenze():
             with st.form("form_nuova_scadenza", clear_on_submit=True):
                 col1, col2, col3 = st.columns(3)
                 data_em = col1.date_input("Data Emissione", datetime.date.today(), format="DD/MM/YYYY")
-                data_sc = col2.date_input("Data Scadenza", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
+                data_sc = col2.date_input("Data Prima Scadenza", datetime.date.today() + datetime.timedelta(days=30), format="DD/MM/YYYY")
                 lista_metodi = get_metodi_pagamento()
                 tipo_scad = col3.selectbox("Tipo", lista_metodi)
                 
                 col4, col5 = st.columns(2)
-                cat_benef = col4.selectbox("Categoria Beneficiario", ["Fornitore", "Operaio", "Amministrativo"])
-                
-                if cat_benef == "Fornitore": benef_list = df_fornitori['nome'].tolist() if not df_fornitori.empty else []
-                elif cat_benef == "Operaio": benef_list = df_operai['nome'].tolist() if not df_operai.empty else []
-                else: benef_list = lista_categorie
-                    
-                beneficiario = col5.selectbox("Beneficiario", benef_list)
+                # Solo Fornitori: Operai e Amministrativo non sono più visibili
+                benef_list = df_fornitori['nome'].tolist() if not df_fornitori.empty else []
+                beneficiario = col4.selectbox("Fornitore", benef_list if benef_list else ["Nessuno"])
+                num_rate = col5.number_input("Numero Rate", min_value=1, max_value=120, value=1, step=1)
                 
                 col6, col7 = st.columns(2)
-                importo = col6.number_input("Importo (€)", min_value=0.0, step=10.0)
+                importo = col6.number_input("Importo Totale (€)", min_value=0.0, step=10.0)
                 note = col7.text_input("Note (es. N. Assegno, Fattura)")
                 
                 if st.form_submit_button("Salva Scadenza"):
-                    if beneficiario and importo > 0:
-                        supabase.table("scadenze").insert({
-                            "data_emissione": data_em.strftime('%Y-%m-%d'), "data_scadenza": data_sc.strftime('%Y-%m-%d'),
-                            "tipo": tipo_scad, "categoria_beneficiario": cat_benef, "beneficiario": beneficiario,
-                            "importo": importo, "note": note, "stato": "Da Pagare"
-                        }).execute()
-                        st.success("Scadenza registrata!"); st.rerun()
+                    if beneficiario and beneficiario != "Nessuno" and importo > 0:
+                        if num_rate > 1 and importo < num_rate * 0.01:
+                            st.error("Importo troppo basso per il numero di rate selezionato.")
+                        else:
+                            # Calcolo rate: rata base arrotondata al centesimo, ultima assorbe lo scarto
+                            rata_base = round(float(importo) / num_rate, 2)
+                            rate_importi = [rata_base] * (num_rate - 1)
+                            ultima_rata = round(float(importo) - rata_base * (num_rate - 1), 2)
+                            rate_importi.append(ultima_rata)
+
+                            # Date: prima rata = data_sc; rate successive = ultimo giorno del mese successivo progressivo
+                            date_rate = []
+                            for i in range(num_rate):
+                                if i == 0:
+                                    date_rate.append(data_sc)
+                                else:
+                                    m = data_sc.month + i
+                                    y = data_sc.year + (m - 1) // 12
+                                    m = (m - 1) % 12 + 1
+                                    last_day = calendar.monthrange(y, m)[1]
+                                    date_rate.append(datetime.date(y, m, last_day))
+
+                            pag_ids = []
+                            scad_ids = []
+                            try:
+                                # 1) Creo i pagamenti nel mastro (uno per rata)
+                                for i, (data_rata, imp_rata) in enumerate(zip(date_rate, rate_importi), start=1):
+                                    desc_pag = f"Pagamento scadenza ({tipo_scad})"
+                                    if num_rate > 1:
+                                        desc_pag += f" rata {i}/{num_rate}"
+                                    if note:
+                                        desc_pag += f": {note}"
+                                    res_pag = supabase.table("pagamenti").insert({
+                                        "data": data_em.strftime('%Y-%m-%d'),
+                                        "tipo": "Fornitore",
+                                        "riferimento": beneficiario,
+                                        "importo": float(imp_rata),
+                                        "descrizione": desc_pag
+                                    }).execute()
+                                    pag_id = res_pag.data[0]['id'] if res_pag.data else None
+                                    pag_ids.append(pag_id)
+
+                                # 2) Creo le scadenze collegate ai pagamenti
+                                for i, (data_rata, imp_rata) in enumerate(zip(date_rate, rate_importi)):
+                                    dati_scad = {
+                                        "data_emissione": data_em.strftime('%Y-%m-%d'),
+                                        "data_scadenza": data_rata.strftime('%Y-%m-%d'),
+                                        "tipo": tipo_scad,
+                                        "categoria_beneficiario": "Fornitore",
+                                        "beneficiario": beneficiario,
+                                        "importo": float(imp_rata),
+                                        "note": note,
+                                        "stato": "Da Pagare"
+                                    }
+                                    if pag_ids[i] is not None:
+                                        dati_scad["pagamento_rif_id"] = pag_ids[i]
+                                    res_scad = supabase.table("scadenze").insert(dati_scad).execute()
+                                    if res_scad.data:
+                                        scad_ids.append(res_scad.data[0]['id'])
+
+                                st.success(f"{num_rate} scadenza/e registrata/e e {len([p for p in pag_ids if p])} pagamento/i creati nel mastro del fornitore.")
+                                st.rerun()
+                            except Exception as e:
+                                # Rollback: elimino scadenze e pagamenti già creati
+                                for sid in scad_ids:
+                                    try: supabase.table("scadenze").delete().eq("id", sid).execute()
+                                    except: pass
+                                for pid in pag_ids:
+                                    if pid is not None:
+                                        try: supabase.table("pagamenti").delete().eq("id", pid).execute()
+                                        except: pass
+                                st.error(f"Errore durante la registrazione: {e}")
+                    else:
+                        st.error("Seleziona un fornitore e inserisci un importo valido.")
 
     try:
         res = supabase.table("scadenze").select("*").order("data_scadenza").execute()
@@ -1038,7 +1220,6 @@ def page_scadenze():
 
     if df_scad.empty: st.info("Nessuna scadenza registrata."); return
 
-    # Calcolo sicuro delle date
     df_scad['data_scadenza_dt'] = pd.to_datetime(df_scad['data_scadenza'], errors='coerce')
     df_scad['data_emissione_dt'] = pd.to_datetime(df_scad['data_emissione'], errors='coerce')
     df_scad['data_scadenza_it'] = df_scad['data_scadenza_dt'].dt.strftime('%d/%m/%Y')
@@ -1047,7 +1228,6 @@ def page_scadenze():
     oggi = datetime.date.today()
     df_scad['days_left'] = df_scad['data_scadenza_dt'].apply(lambda x: (x.date() - oggi).days if pd.notnull(x) else 9999)
 
-    # Promemoria Imminenti
     df_imminenti = df_scad[(df_scad['stato'] == 'Da Pagare') & (df_scad['days_left'] <= 15)].copy()
     if not df_imminenti.empty:
         st.warning("⚠️ **Attenzione: Scadenze Imminenti (entro 15 giorni)**")
@@ -1064,7 +1244,6 @@ def page_scadenze():
     if df_vis.empty: st.info(f"Nessuna scadenza con stato '{filtro_stato}'.")
     else:
         for index, row in df_vis.iterrows():
-            # Dividiamo la riga in 3 colonne: Dati, Pulsante Paga, Pulsante Elimina
             col_dati, col_paga, col_elimina = st.columns([7, 1.5, 1.5])
             
             with col_dati:
@@ -1087,6 +1266,12 @@ def page_scadenze():
                             st.rerun()
                 with col_elimina:
                     if st.button("🗑️ Elimina", key=f"del_scad_{row['id']}", use_container_width=True):
+                        pag_rif_id = row.get('pagamento_rif_id')
+                        if pag_rif_id is not None and pd.notnull(pag_rif_id):
+                            try:
+                                supabase.table("pagamenti").delete().eq("id", int(pag_rif_id)).execute()
+                            except Exception as e:
+                                st.warning(f"Pagamento collegato non rimosso: {e}")
                         supabase.table("scadenze").delete().eq("id", row['id']).execute()
                         st.success("Scadenza eliminata!")
                         st.rerun()
@@ -1107,11 +1292,9 @@ def page_scadenze():
                 cid = cantiere_scelta[1] if cantiere_scelta[1] != 0 else None
                 data_pag = datetime.date.today().strftime('%Y-%m-%d')
                 
-                # Verifichiamo se questa scadenza è legata a un pagamento già registrato (postdatato)
                 pag_rif = scad.get('pagamento_rif_id')
                 
                 if not pag_rif or pd.isnull(pag_rif):
-                    # Se non è collegata, creiamo il pagamento ora
                     dati_pag = {
                         "data": data_pag,
                         "tipo": scad['categoria_beneficiario'],
@@ -1121,9 +1304,13 @@ def page_scadenze():
                     }
                     if cid: dati_pag["cantiere_id"] = cid
                     supabase.table("pagamenti").insert(dati_pag).execute()
-                # Altrimenti, il pagamento è già stato fatto in passato, non creiamo doppioni!
+                else:
+                    # Pagamento già creato con la scadenza: aggiorno solo il cantiere se selezionato
+                    if cid:
+                        try:
+                            supabase.table("pagamenti").update({"cantiere_id": cid}).eq("id", int(pag_rif)).execute()
+                        except: pass
 
-                # Aggiorniamo lo stato della scadenza
                 supabase.table("scadenze").update({"stato": "Pagato"}).eq("id", scad['id']).execute()
                 
                 st.session_state.scadenza_da_pagare = None
@@ -2263,7 +2450,7 @@ def page_stampe():
     # --- TAB 7: SOTTOCONTI / ESTRATTI CONTO ---
     with tab7:
         st.subheader("📑 Sottoconti (Mastri) / Estratti Conto")
-        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Seleziona **TUTTI** per ottenere solo il riepilogo Dare/Avere/Saldo per soggetto.")
+        st.write("Elenco cronologico di tutti i costi e pagamenti per singolo soggetto, con saldo progressivo. L'IVA è inclusa per i Fornitori. Per gli Operai viene mostrato anche il numero di giorni di lavoro (Ore/8). Seleziona **TUTTI** per il riepilogo Dare/Avere/Saldo per soggetto.")
         
         with st.container():
             col_e1, col_e2 = st.columns(2)
@@ -2290,6 +2477,7 @@ def page_stampe():
                 
                 tipo_interno = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
                 col_label = "Categoria" if tipo_entita == "Categoria Amministrativa" else tipo_entita
+                is_operaio = (tipo_interno == "Operaio")
                 
                 if nome_sel == "TUTTI":
                     # ============================================================
@@ -2308,13 +2496,16 @@ def page_stampe():
                                     df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
 
                             elif tipo_interno == "Operaio":
-                                res_costi = supabase.table("costo_manodopera").select("operaio, totale").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                # Per gli Operai includiamo anche le ore per calcolare i giorni (Ore/8)
+                                res_costi = supabase.table("costo_manodopera").select("operaio, totale, ore").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
                                 df_costi_raw = pd.DataFrame(res_costi.data)
                                 if not df_costi_raw.empty:
-                                    df_costi_agg = df_costi_raw.groupby('operaio', as_index=False)['totale'].sum()
-                                    df_costi_agg.columns = ['soggetto', 'Dare']
+                                    df_costi_raw['totale'] = pd.to_numeric(df_costi_raw['totale'], errors='coerce').fillna(0.0)
+                                    df_costi_raw['ore'] = pd.to_numeric(df_costi_raw['ore'], errors='coerce').fillna(0.0)
+                                    df_costi_agg = df_costi_raw.groupby('operaio', as_index=False)[['totale', 'ore']].sum()
+                                    df_costi_agg.columns = ['soggetto', 'Dare', 'Ore']
                                 else:
-                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare'])
+                                    df_costi_agg = pd.DataFrame(columns=['soggetto', 'Dare', 'Ore'])
 
                             else:  # Categoria Amministrativa
                                 res_costi = supabase.table("costo_amministrativo").select("descrizione, importo").gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
@@ -2339,6 +2530,14 @@ def page_stampe():
                             df_rie = pd.merge(df_costi_agg, df_pag_agg, on='soggetto', how='outer')
                             df_rie['Dare'] = pd.to_numeric(df_rie['Dare'], errors='coerce').fillna(0.0)
                             df_rie['Avere'] = pd.to_numeric(df_rie['Avere'], errors='coerce').fillna(0.0)
+                            
+                            # Se Operaio: aggiungo Giorni (Ore/8)
+                            if is_operaio:
+                                if 'Ore' not in df_rie.columns:
+                                    df_rie['Ore'] = 0.0
+                                df_rie['Ore'] = pd.to_numeric(df_rie['Ore'], errors='coerce').fillna(0.0)
+                                df_rie['Giorni'] = df_rie['Ore'] / 8.0
+                            
                             df_rie['Saldo'] = df_rie['Dare'] - df_rie['Avere']
 
                             df_rie = df_rie[(df_rie['Dare'].abs() >= 0.01) | (df_rie['Avere'].abs() >= 0.01)]
@@ -2348,7 +2547,10 @@ def page_stampe():
 
                         except Exception as e:
                             st.error(f"Errore nel calcolo del riepilogo: {e}")
-                            df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
+                            if is_operaio:
+                                df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Ore', 'Giorni', 'Saldo'])
+                            else:
+                                df_rie = pd.DataFrame(columns=[col_label, 'Dare', 'Avere', 'Saldo'])
 
                     if df_rie.empty:
                         st.info("Nessun movimento nel periodo selezionato per nessun soggetto.")
@@ -2356,26 +2558,52 @@ def page_stampe():
                         tot_dare = df_rie['Dare'].sum()
                         tot_avere = df_rie['Avere'].sum()
                         tot_saldo = df_rie['Saldo'].sum()
+                        tot_ore = float(df_rie['Ore'].sum()) if is_operaio else None
+                        tot_giorni = float(df_rie['Giorni'].sum()) if is_operaio else None
                         
                         st.markdown(f"### Riepilogo {tipo_entita}")
                         
-                        col_k1, col_k2, col_k3 = st.columns(3)
-                        col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
-                        col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
-                        if tot_saldo > 0.01:
-                            col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
-                        elif tot_saldo < -0.01:
-                            col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                        if is_operaio:
+                            col_k1, col_k2, col_k3, col_k4 = st.columns(4)
+                            col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                            if tot_saldo > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                            elif tot_saldo < -0.01:
+                                col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
+                            col_k4.metric("Giorni (8h)", f"{tot_giorni:,.1f}", delta=f"{tot_ore:,.1f} ore")
                         else:
-                            col_k3.metric("Saldo", "In pari")
+                            col_k1, col_k2, col_k3 = st.columns(3)
+                            col_k1.metric("Totale Dare (Costi)", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Avere (Pagamenti)", f"€ {tot_avere:,.2f}")
+                            if tot_saldo > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {tot_saldo:,.2f}")
+                            elif tot_saldo < -0.01:
+                                col_k3.metric("A Credito", f"€ {abs(tot_saldo):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
                         
-                        df_vis = df_rie.copy()
-                        df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
-                        st.dataframe(df_vis.style.format({
-                            'Dare (€)': '€ {:,.2f}',
-                            'Avere (€)': '€ {:,.2f}',
-                            'Saldo (€)': '€ {:,.2f}'
-                        }), use_container_width=True)
+                        # Anteprima: colonne diverse se Operaio (aggiunge Ore e Giorni)
+                        if is_operaio:
+                            df_vis = df_rie[[col_label, 'Ore', 'Giorni', 'Dare', 'Avere', 'Saldo']].copy()
+                            df_vis.columns = [col_label, 'Ore', 'Giorni (8h)', 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                            st.dataframe(df_vis.style.format({
+                                'Ore': '{:,.1f}',
+                                'Giorni (8h)': '{:,.1f}',
+                                'Dare (€)': '€ {:,.2f}',
+                                'Avere (€)': '€ {:,.2f}',
+                                'Saldo (€)': '€ {:,.2f}'
+                            }), use_container_width=True)
+                        else:
+                            df_vis = df_rie.copy()
+                            df_vis.columns = [col_label, 'Dare (€)', 'Avere (€)', 'Saldo (€)']
+                            st.dataframe(df_vis.style.format({
+                                'Dare (€)': '€ {:,.2f}',
+                                'Avere (€)': '€ {:,.2f}',
+                                'Saldo (€)': '€ {:,.2f}'
+                            }), use_container_width=True)
                         
                         st.divider()
                         
@@ -2392,17 +2620,41 @@ def page_stampe():
                                 elements.append(Paragraph(f"Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
                                 elements.append(Spacer(1, 12))
                                 
-                                data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
-                                for _, r in df_rie.iterrows():
+                                if is_operaio:
+                                    data_rows = [[col_label, "Ore", "Giorni (8h)", "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                    for _, r in df_rie.iterrows():
+                                        data_rows.append([
+                                            Paragraph(str(r[col_label]), style_cell),
+                                            Paragraph(f"{r['Ore']:,.1f}", style_num),
+                                            Paragraph(f"{r['Giorni']:,.1f}", style_num),
+                                            Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                            Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                            Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        ])
                                     data_rows.append([
-                                        Paragraph(str(r[col_label]), style_cell),
-                                        Paragraph(f"{r['Dare']:,.2f}", style_num),
-                                        Paragraph(f"{r['Avere']:,.2f}", style_num),
-                                        Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        "TOTALI",
+                                        f"{tot_ore:,.1f}",
+                                        f"{tot_giorni:,.1f}",
+                                        f"€ {tot_dare:,.2f}",
+                                        f"€ {tot_avere:,.2f}",
+                                        f"€ {tot_saldo:,.2f}"
                                     ])
-                                data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                    col_widths = [170, 60, 65, 95, 95, 95]
+                                    idx_saldo = 5
+                                else:
+                                    data_rows = [[col_label, "Dare (€)", "Avere (€)", "Saldo (€)"]]
+                                    for _, r in df_rie.iterrows():
+                                        data_rows.append([
+                                            Paragraph(str(r[col_label]), style_cell),
+                                            Paragraph(f"{r['Dare']:,.2f}", style_num),
+                                            Paragraph(f"{r['Avere']:,.2f}", style_num),
+                                            Paragraph(f"{r['Saldo']:,.2f}", style_num)
+                                        ])
+                                    data_rows.append(["TOTALI", f"€ {tot_dare:,.2f}", f"€ {tot_avere:,.2f}", f"€ {tot_saldo:,.2f}"])
+                                    col_widths = [250, 100, 100, 100]
+                                    idx_saldo = 3
                                 
-                                t = Table(data_rows, colWidths=[250, 100, 100, 100], repeatRows=1)
+                                t = Table(data_rows, colWidths=col_widths, repeatRows=1)
                                 style_cmds = [
                                     ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
                                     ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -2416,9 +2668,9 @@ def page_stampe():
                                 ]
                                 for i, (_, r) in enumerate(df_rie.iterrows(), start=1):
                                     if r['Saldo'] > 0.01:
-                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#FADBD8")))
+                                        style_cmds.append(('BACKGROUND', (idx_saldo, i), (idx_saldo, i), colors.HexColor("#FADBD8")))
                                     elif r['Saldo'] < -0.01:
-                                        style_cmds.append(('BACKGROUND', (3, i), (3, i), colors.HexColor("#D5F4E6")))
+                                        style_cmds.append(('BACKGROUND', (idx_saldo, i), (idx_saldo, i), colors.HexColor("#D5F4E6")))
                                 
                                 t.setStyle(TableStyle(style_cmds))
                                 elements.append(t)
@@ -2440,18 +2692,42 @@ def page_stampe():
                         tot_avere = df_sc['Avere'].sum()
                         saldo_fin = df_sc['Saldo'].iloc[-1]
                         
+                        # Per Operaio: calcolo ore/giorni nel periodo filtrato
+                        ore_operaio = None
+                        giorni_operaio = None
+                        if is_operaio:
+                            try:
+                                res_ore = supabase.table("costo_manodopera").select("ore").eq("operaio", nome_sel).gte("data", str(e_data_ini)).lte("data", str(e_data_fin)).execute()
+                                if res_ore.data:
+                                    ore_operaio = sum(float(x.get('ore') or 0) for x in res_ore.data)
+                                    giorni_operaio = ore_operaio / 8.0
+                            except Exception:
+                                ore_operaio = None
+                                giorni_operaio = None
+                        
                         st.markdown(f"### Sottoconto: **{nome_sel}**")
                         
-                        col_k1, col_k2, col_k3 = st.columns(3)
-                        col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
-                        col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
-                        
-                        if saldo_fin > 0.01:
-                            col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
-                        elif saldo_fin < -0.01:
-                            col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                        if is_operaio and giorni_operaio is not None:
+                            col_k1, col_k2, col_k3, col_k4 = st.columns(4)
+                            col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                            if saldo_fin > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                            elif saldo_fin < -0.01:
+                                col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
+                            col_k4.metric("Giorni (8h)", f"{giorni_operaio:,.1f}", delta=f"{ore_operaio:,.1f} ore")
                         else:
-                            col_k3.metric("Saldo", "In pari")
+                            col_k1, col_k2, col_k3 = st.columns(3)
+                            col_k1.metric("Totale Costi/Fatture", f"€ {tot_dare:,.2f}")
+                            col_k2.metric("Totale Pagamenti", f"€ {tot_avere:,.2f}")
+                            if saldo_fin > 0.01:
+                                col_k3.metric("⚠️ Da Pagare", f"€ {saldo_fin:,.2f}")
+                            elif saldo_fin < -0.01:
+                                col_k3.metric("Credito", f"€ {abs(saldo_fin):,.2f}")
+                            else:
+                                col_k3.metric("Saldo", "In pari")
                         
                         df_vis = df_sc[['Data_it', 'Descrizione', 'Dettaglio', 'Tipo', 'Dare', 'Avere', 'Saldo']].copy()
                         df_vis.columns = ['Data', 'Descrizione', 'Dettaglio', 'Tipo', 'Costi (€)', 'Pagamenti (€)', 'Saldo (€)']
@@ -2475,6 +2751,12 @@ def page_stampe():
                                 
                                 elements.append(Paragraph(f"Sottoconto: {nome_sel}", styles['Title']))
                                 elements.append(Paragraph(f"Tipo: {tipo_entita} | Periodo: dal {formatta_data_italiana(e_data_ini)} al {formatta_data_italiana(e_data_fin)}", styles['Normal']))
+                                
+                                # Per Operaio: aggiungo riga con Ore e Giorni (8h)
+                                if is_operaio and ore_operaio is not None:
+                                    elements.append(Spacer(1, 6))
+                                    elements.append(Paragraph(f"<b>Ore lavorate nel periodo:</b> {ore_operaio:,.1f} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Giorni equivalenti (8h):</b> {giorni_operaio:,.1f}", styles['Normal']))
+                                
                                 elements.append(Spacer(1, 12))
                                 
                                 data_rows = [["Data", "Descrizione", "Dettaglio", "Tipo", "Costi (€)", "Pagamenti (€)", "Saldo (€)"]]
